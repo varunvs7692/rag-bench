@@ -25,6 +25,7 @@ class RetrievalStrategy(StrEnum):
     DENSE = "dense"
     HYBRID_RRF = "hybrid_rrf"
     HYBRID_RRF_RERANK = "hybrid_rrf_rerank"
+    GRAPH_HYBRID_RRF = "graph_hybrid_rrf"
 
 
 class Document(BaseModel):

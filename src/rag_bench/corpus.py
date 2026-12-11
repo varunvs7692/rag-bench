@@ -411,4 +411,35 @@ def get_eval_queries() -> list[EvalQuery]:
             expected_keywords=["CooperativeStickyAssignor", "migrating"],
             category="identifier-disambiguation",
         ),
+        # Multi-hop cross-document queries requiring GraphRAG / multi-doc recall
+        EvalQuery(
+            query_id="q26_multihop",
+            query=(
+                "How do OpenTelemetry traces and HITL approval gates work together to secure "
+                "autonomous coding agents against prompt injection?"
+            ),
+            relevant_doc_ids=["doc_12_otel_tracing", "doc_15_prompt_security"],
+            expected_keywords=["prompt_tokens", "HITL", "--network=none"],
+            category="multi-hop",
+        ),
+        EvalQuery(
+            query_id="q27_multihop",
+            query=(
+                "How should an async FastAPI gateway enforce Redis Lua rate limits and prevent "
+                "per-request HTTP client exhaustion?"
+            ),
+            relevant_doc_ids=["doc_07_fastapi_async", "doc_08_rate_limiting"],
+            expected_keywords=["lifespan", "Lua", "429"],
+            category="multi-hop",
+        ),
+        EvalQuery(
+            query_id="q28_multihop",
+            query=(
+                "How do scalar int8 vector quantization and BM25 + RRF fusion complement each "
+                "other in production search?"
+            ),
+            relevant_doc_ids=["doc_02_hnsw_rag", "doc_14_hybrid_search"],
+            expected_keywords=["int8", "BM25", "RRF"],
+            category="multi-hop",
+        ),
     ]

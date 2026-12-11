@@ -11,6 +11,7 @@ import numpy as np
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 
+from rag_bench.graph_rag import KnowledgeGraphIndex
 from rag_bench.models import Chunk, RetrievalStrategy, RetrievedChunk
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_./-]+")
@@ -79,11 +80,12 @@ class LocalSemanticEmbedder:
 
 
 class HybridRagIndex:
-    """Indexes chunks for BM25, Dense, Hybrid RRF, and Two-Stage MMR Reranking."""
+    """Indexes chunks for BM25, Dense, Hybrid RRF, GraphRAG PageRank, and MMR Reranking."""
 
     def __init__(self, chunks: list[Chunk], embedder: Embedder | None = None) -> None:
         self.chunks = chunks
         self.embedder = embedder or LocalSemanticEmbedder()
+        self.knowledge_graph = KnowledgeGraphIndex(chunks)
         self._tokens: list[list[str]] = []
         self._tfs: list[Counter[str]] = []
         self._df: Counter[str] = Counter()
@@ -248,10 +250,24 @@ class HybridRagIndex:
         dense_rank = {idx: r + 1 for r, idx in enumerate(dense_order)}
 
         rrf_k = 60.0
-        rrf_scores = {
-            i: (1.0 / (rrf_k + bm25_rank[i])) + (1.0 / (rrf_k + dense_rank[i]))
-            for i in range(n)
-        }
+        if strategy == RetrievalStrategy.GRAPH_HYBRID_RRF:
+            graph_map = self.knowledge_graph.score_chunks(query)
+            graph_scores = [graph_map.get(self.chunks[i].chunk_id, 0.0) for i in range(n)]
+            graph_order = sorted(
+                range(n), key=lambda i: (-graph_scores[i], self.chunks[i].chunk_id)
+            )
+            graph_rank = {idx: r + 1 for r, idx in enumerate(graph_order)}
+            rrf_scores = {
+                i: (1.0 / (rrf_k + bm25_rank[i]))
+                + (1.0 / (rrf_k + dense_rank[i]))
+                + (0.8 / (rrf_k + graph_rank[i]))
+                for i in range(n)
+            }
+        else:
+            rrf_scores = {
+                i: (1.0 / (rrf_k + bm25_rank[i])) + (1.0 / (rrf_k + dense_rank[i]))
+                for i in range(n)
+            }
         order = sorted(range(n), key=lambda i: (-rrf_scores[i], self.chunks[i].chunk_id))
 
         if strategy == RetrievalStrategy.HYBRID_RRF:

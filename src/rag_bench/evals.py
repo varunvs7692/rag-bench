@@ -44,6 +44,11 @@ DEFAULT_RAG_ARMS: tuple[RagBenchmarkArm, ...] = (
         RetrievalStrategy.HYBRID_RRF_RERANK,
     ),
     RagBenchmarkArm(
+        "Markdown + GraphRAG Hybrid + MMR",
+        ChunkingStrategy.MARKDOWN,
+        RetrievalStrategy.GRAPH_HYBRID_RRF,
+    ),
+    RagBenchmarkArm(
         "Semantic + Hybrid RRF + MMR Rerank",
         ChunkingStrategy.SEMANTIC,
         RetrievalStrategy.HYBRID_RRF_RERANK,

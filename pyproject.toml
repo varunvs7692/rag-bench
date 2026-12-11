@@ -20,6 +20,7 @@ dependencies = [
     "scikit-learn>=1.5.0",
     "sse-starlette>=2.1.0",
     "pypdf>=4.0.0",
+    "networkx>=3.3",
 ]
 
 [project.optional-dependencies]
@@ -59,5 +60,5 @@ mypy_path = "src"
 packages = ["rag_bench"]
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "sse_starlette.*"]
+module = ["sklearn.*", "sse_starlette.*", "networkx.*"]
 ignore_missing_imports = true
