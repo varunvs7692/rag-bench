@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Bench — Hybrid Retrieval &amp; Groundedness Console</title>
+  <style>
+    :root {
+      --bg: #0c1018;
+      --panel: #141b27;
+      --border: #273247;
+      --text: #e6edf7;
+      --muted: #93a4be;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    main { max-width: 1120px; margin: 0 auto; padding: 20px 24px 48px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    input, select, button { padding: 10px 12px; border-radius: 7px; border: 1px solid var(--border); background: #192233; color: var(--text); font-size: 13px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    input { flex: 1; min-width: 260px; }
+    button { cursor: pointer; font-weight: 600; background: var(--accent); color: #051624; border: none; }
+    button.sec { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-size: 12px; }
+    .badge { font-size: 12px; color: var(--muted); }
+    .cite { background: #0d131d; border: 1px solid var(--border); border-radius: 7px; padding: 10px; margin-top: 8px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 style="margin:0;font-size:18px;">RAG Bench &mdash; Hybrid Retrieval, Semantic Cache &amp; Faithfulness Judge</h1>
+    <span id="meta" class="badge">Loading...</span>
+  </header>
+  <main>
+    <div class="card">
+      <div class="row">
+        <input id="queryInput" value="How do I index a skewed Postgres jobs table with mostly archived rows?" />
+        <select id="strategySelect">
+          <option value="hybrid_rrf_rerank">Hybrid RRF + MMR Rerank</option>
+          <option value="hybrid_rrf">Hybrid RRF</option>
+          <option value="bm25">Okapi BM25</option>
+          <option value="dense">Dense Vector (SVD)</option>
+        </select>
+        <button id="askBtn">Run Query</button>
+        <button id="benchBtn" class="sec">Run 5-Arm IR Benchmark</button>
+      </div>
+      <div id="cacheStats" class="badge" style="margin-top:10px;"></div>
+    </div>
+
+    <div id="answerCard" class="card" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>Grounded Answer</strong>
+        <span id="ansMeta" class="badge"></span>
+      </div>
+      <p id="answerText" style="line-height:1.55;"></p>
+      <div id="citationsBox"></div>
+    </div>
+
+    <div class="card">
+      <strong>Retrieval &amp; Faithfulness Benchmark Matrix</strong>
+      <div id="benchBox" class="badge" style="margin-top:8px;">Click "Run 5-Arm IR Benchmark" to evaluate chunking &amp; retrieval strategies.</div>
+    </div>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    async function init() {
+      const h = await fetch('/health').then(r => r.json());
+      el('meta').textContent = `${h.docs} docs · ${h.chunks} chunks · provider=${h.provider}`;
+      await refreshCache();
+    }
+    async function refreshCache() {
+      const s = await fetch('/api/cache/stats').then(r => r.json());
+      el('cacheStats').textContent = `Semantic Cache: entries=${s.entries} | hits=${s.hits} | misses=${s.misses} | hit_rate=${(s.hit_rate*100).toFixed(1)}%`;
+    }
+    el('askBtn').onclick = async () => {
+      const res = await fetch('/api/query', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ query: el('queryInput').value, strategy: el('strategySelect').value })
+      }).then(r => r.json());
+      el('answerCard').style.display = 'block';
+      el('answerText').textContent = res.answer;
+      el('ansMeta').textContent = `faithfulness=${res.faithfulness_score} · abstained=${res.abstained} · cache_hit=${res.cache_hit} (${res.cache_similarity}) · ${res.latency_ms}ms`;
+      el('citationsBox').innerHTML = (res.citations || []).map(c => `
+        <div class="cite"><strong>${c.chunk_id}</strong> (${c.heading_path}) &middot; score=${c.score}<br/>${c.excerpt}</div>
+      `).join('');
+      await refreshCache();
+    };
+    el('benchBtn').onclick = async () => {
+      el('benchBtn').disabled = true;
+      el('benchBtn').textContent = 'Benchmarking...';
+      try {
+        const data = await fetch('/api/benchmark', { method: 'POST' }).then(r => r.json());
+        el('benchBox').innerHTML = `
+          <table>
+            <thead><tr><th>Configuration</th><th>R@1</th><th>R@3</th><th>R@5</th><th>MRR@5</th><th>nDCG@5</th><th>Faithfulness</th><th>Abstention</th><th>p95 ms</th></tr></thead>
+            <tbody>
+              ${data.arms.map(a => `
+                <tr>
+                  <td>${a.arm_name}</td>
+                  <td>${a.recall_at_1.toFixed(3)}</td>
+                  <td>${a.recall_at_3.toFixed(3)}</td>
+                  <td><strong>${a.recall_at_5.toFixed(3)}</strong></td>
+                  <td>${a.mrr_at_5.toFixed(3)}</td>
+                  <td>${a.ndcg_at_5.toFixed(3)}</td>
+                  <td>${a.mean_faithfulness.toFixed(3)}</td>
+                  <td>${a.abstention_accuracy.toFixed(3)}</td>
+                  <td>${a.p95_latency_ms.toFixed(2)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `;
+      } finally {
+        el('benchBtn').disabled = false;
+        el('benchBtn').textContent = 'Run 5-Arm IR Benchmark';
+      }
+    };
+    init();
+  </script>
+</body>
+</html>

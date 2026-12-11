@@ -1,0 +1,127 @@
+"""FastAPI gateway serving hybrid RAG queries, semantic cache telemetry, and benchmarks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from rag_bench.chunking import chunk_documents
+from rag_bench.corpus import get_eval_queries, get_sample_corpus
+from rag_bench.evals import render_rag_benchmark_markdown, run_rag_benchmark
+from rag_bench.generator import GroundedRagPipeline
+from rag_bench.ingest import ingest_path
+from rag_bench.models import (
+    ChunkingStrategy,
+    QueryResponse,
+    RagSettings,
+    RetrievalStrategy,
+    get_settings,
+)
+from rag_bench.retrieval import HybridRagIndex
+from rag_bench.store import RagSqliteStore
+
+STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+
+
+class RagQueryRequest(BaseModel):
+    """Query payload accepted by the RAG gateway."""
+
+    query: str = Field(..., min_length=2)
+    strategy: RetrievalStrategy = RetrievalStrategy.HYBRID_RRF_RERANK
+    top_k: int = Field(default=5, ge=1, le=12)
+    use_cache: bool = True
+
+
+class IngestRequest(BaseModel):
+    """Directory or file path to ingest into the persistent RAG store."""
+
+    path: str
+    chunking: ChunkingStrategy = ChunkingStrategy.MARKDOWN
+
+
+def create_app(settings: RagSettings | None = None) -> FastAPI:
+    """Create configured FastAPI app with pre-indexed Markdown knowledge corpus."""
+    cfg = settings or get_settings()
+    store = RagSqliteStore(Path(cfg.db_path))
+    docs = get_sample_corpus()
+    chunks = chunk_documents(docs, strategy=ChunkingStrategy.MARKDOWN)
+    store.save_corpus(docs, chunks)
+    index = HybridRagIndex(chunks)
+    pipeline = GroundedRagPipeline(index=index, settings=cfg)
+    state: dict[str, Any] = {
+        "docs": docs,
+        "chunks": chunks,
+        "index": index,
+        "pipeline": pipeline,
+    }
+
+    app = FastAPI(
+        title="RAG Bench Gateway",
+        version="0.1.0",
+        description="Hybrid RAG + Semantic Cache + Automated IR/Faithfulness Benchmark Gateway.",
+    )
+
+    @app.get("/", response_class=HTMLResponse)
+    async def ui() -> HTMLResponse:
+        if not STATIC_INDEX.exists():
+            return HTMLResponse("<h1>RAG Bench Gateway</h1>")
+        return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "docs": len(state["docs"]),
+            "chunks": len(state["chunks"]),
+            "provider": cfg.provider,
+        }
+
+    @app.post("/api/query", response_model=QueryResponse)
+    async def query_endpoint(req: RagQueryRequest) -> QueryResponse:
+        active_pipeline: GroundedRagPipeline = state["pipeline"]
+        resp = await active_pipeline.answer(
+            query=req.query,
+            strategy=req.strategy,
+            top_k=req.top_k,
+            use_cache=req.use_cache,
+        )
+        store.log_query(resp)
+        return resp
+
+    @app.post("/api/ingest")
+    async def ingest_endpoint(req: IngestRequest) -> dict[str, Any]:
+        new_docs = ingest_path(Path(req.path))
+        merged_docs = [*state["docs"], *new_docs]
+        new_chunks = chunk_documents(merged_docs, strategy=req.chunking)
+        store.save_corpus(new_docs, new_chunks)
+        new_index = HybridRagIndex(new_chunks)
+        state["docs"] = merged_docs
+        state["chunks"] = new_chunks
+        state["index"] = new_index
+        state["pipeline"] = GroundedRagPipeline(index=new_index, settings=cfg)
+        return {"ingested_docs": len(new_docs), "total_chunks": len(new_chunks)}
+
+    @app.get("/api/cache/stats")
+    async def cache_stats() -> dict[str, float | int]:
+        active_pipeline: GroundedRagPipeline = state["pipeline"]
+        return active_pipeline.cache.stats()
+
+    @app.get("/api/logs")
+    async def query_logs(limit: int = 30) -> list[dict[str, Any]]:
+        return store.list_query_logs(limit=limit)
+
+    @app.post("/api/benchmark")
+    async def benchmark_endpoint() -> dict[str, Any]:
+        summaries = await run_rag_benchmark(
+            docs=state["docs"], queries=get_eval_queries(), settings=cfg
+        )
+        return {
+            "arms": [s.model_dump(mode="json") for s in summaries],
+            "markdown": render_rag_benchmark_markdown(summaries),
+        }
+
+    return app
