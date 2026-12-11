@@ -74,6 +74,7 @@ class HybridRagIndex:
         self.knowledge_graph = KnowledgeGraphIndex(chunks)
         self.colbert_scorer = ColBERTMaxSimScorer(chunks)
         self._cross_encoder: object | None = None
+        self._neural_colbert: object | None = None
         self._tokens: list[list[str]] = []
         self._tfs: list[Counter[str]] = []
         self._df: Counter[str] = Counter()
@@ -216,7 +217,7 @@ class HybridRagIndex:
         dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
         rrf = {i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)}
         top_pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
-            : max(top_k * 3, 12)
+            : max(top_k * 4, 40)
         ]
         cands = [
             RetrievedChunk(
@@ -227,7 +228,24 @@ class HybridRagIndex:
             )
             for i in top_pool
         ]
-        return reranker.rerank(query=query, candidates=cands, top_k=top_k)
+        raw_logits = reranker.score_pairs([(query, c.chunk.text) for c in cands])
+        max_bm25 = max([c.bm25_score for c in cands] + [1e-6])
+        fused: list[RetrievedChunk] = []
+        for cand, logit in zip(cands, raw_logits, strict=True):
+            ce_prob = float(1.0 / (1.0 + np.exp(-logit)))
+            lex_norm = cand.bm25_score / max_bm25
+            dense_norm = max(0.0, cand.dense_score)
+            hybrid_sc = round(0.45 * ce_prob + 0.35 * lex_norm + 0.20 * dense_norm, 5)
+            fused.append(
+                cand.model_copy(
+                    update={
+                        "score": hybrid_sc,
+                        "rerank_score": round(logit, 4),
+                    }
+                )
+            )
+        fused.sort(key=lambda x: -x.score)
+        return fused[:top_k]
 
     def retrieve(
         self,
@@ -278,6 +296,48 @@ class HybridRagIndex:
                     rerank_score=round(colbert[i], 5),
                 )
                 for i in order[:top_k]
+            ]
+
+        if strategy == RetrievalStrategy.NEURAL_COLBERT_MAXSIM:
+            from rag_bench.neural_models import NeuralColBERTEncoder
+
+            if self._neural_colbert is None:
+                nc = NeuralColBERTEncoder()
+                nc.index_chunks([ch.text for ch in self.chunks])
+                self._neural_colbert = nc
+            nc_enc = self._neural_colbert
+            assert isinstance(nc_enc, NeuralColBERTEncoder)
+
+            bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
+            dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
+            bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
+            dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
+            rrf = {
+                i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)
+            }
+            pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
+                : max(top_k * 4, 40)
+            ]
+            maxsim_map = nc_enc.score_candidates(query, pool)
+            max_ms = max(list(maxsim_map.values()) + [1e-6])
+            max_bm25 = max([bm25[i] for i in pool] + [1e-6])
+            scored_nc = sorted(
+                pool,
+                key=lambda i: -(
+                    0.55 * (maxsim_map[i] / max_ms)
+                    + 0.25 * (bm25[i] / max_bm25)
+                    + 0.20 * max(0.0, dense[i])
+                ),
+            )
+            return [
+                RetrievedChunk(
+                    chunk=self.chunks[i],
+                    score=round(maxsim_map[i], 4),
+                    bm25_score=round(bm25[i], 4),
+                    dense_score=round(dense[i], 4),
+                    rerank_score=round(maxsim_map[i], 4),
+                )
+                for i in scored_nc[:top_k]
             ]
 
         if strategy in (

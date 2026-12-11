@@ -27,6 +27,7 @@ class RetrievalStrategy(StrEnum):
     HYBRID_RRF_RERANK = "hybrid_rrf_rerank"
     GRAPH_HYBRID_RRF = "graph_hybrid_rrf"
     COLBERT_MAXSIM = "colbert_maxsim"
+    NEURAL_COLBERT_MAXSIM = "neural_colbert_maxsim"
     NEURAL_BGE_CROSSENCODER = "neural_bge_crossencoder"
     CONTEXTUAL_HYDE_CROSSENCODER = "contextual_hyde_crossencoder"
 

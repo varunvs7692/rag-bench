@@ -116,3 +116,56 @@ class HuggingFaceCrossEncoder:
         ]
         reranked.sort(key=lambda x: -x.rerank_score)
         return reranked[:top_k]
+
+
+class NeuralColBERTEncoder:
+    """Transformer token-level late-interaction ColBERT MaxSim retriever using BGE hidden states."""
+
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-small-en-v1.5",
+        max_length: int = 128,
+        batch_size: int = 16,
+    ) -> None:
+        self.model_name = model_name
+        self.max_length = max_length
+        self.batch_size = batch_size
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModel.from_pretrained(model_name)
+        self.model.eval()
+        self._doc_token_embs: list[np.ndarray] = []
+
+    @torch.inference_mode()
+    def _encode_tokens(self, texts: list[str]) -> list[np.ndarray]:
+        mats: list[np.ndarray] = []
+        for i in range(0, len(texts), self.batch_size):
+            batch = texts[i : i + self.batch_size]
+            enc = self.tokenizer(
+                batch,
+                padding=True,
+                truncation=True,
+                max_length=self.max_length,
+                return_tensors="pt",
+            )
+            out = self.model(**enc).last_hidden_state
+            normed = torch.nn.functional.normalize(out, p=2, dim=-1)
+            mask = enc["attention_mask"]
+            for row_idx in range(len(batch)):
+                valid_len = int(mask[row_idx].sum().item())
+                mat = normed[row_idx, :valid_len, :].cpu().numpy().astype(np.float32)
+                mats.append(mat)
+        return mats
+
+    def index_chunks(self, texts: list[str]) -> None:
+        """Precompute L2-normalized contextual token matrices for every chunk."""
+        self._doc_token_embs = self._encode_tokens(texts)
+
+    def score_candidates(self, query: str, candidate_indices: list[int]) -> dict[int, float]:
+        """Compute exact ColBERT SumMaxSim(Q, D) over selected candidate indices."""
+        q_mat = self._encode_tokens([f"Represent this sentence for searching relevant passages: {query}"])[0]
+        scores: dict[int, float] = {}
+        for idx in candidate_indices:
+            d_mat = self._doc_token_embs[idx]
+            sim_mat = q_mat @ d_mat.T  # (|Q|, |D|)
+            scores[idx] = float(sim_mat.max(axis=1).sum())
+        return scores

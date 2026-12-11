@@ -70,7 +70,9 @@ def test_beir_scifact_real_dataset_eval() -> None:
     assert len(docs) == 120
     assert len(queries) == 8
     arms = run_scifact_benchmark(corpus_limit=120, query_limit=8, use_neural_rerank=True)
-    assert len(arms) == 4
-    neural_arm = arms[-1]
-    assert neural_arm.ndcg_at_10 >= 0.6
+    assert len(arms) == 5
+    colbert_arm = next(a for a in arms if "ColBERT" in a.arm_name)
+    assert colbert_arm.ndcg_at_10 >= 0.65
+    neural_arm = next(a for a in arms if "BGE + MS-MARCO" in a.arm_name)
+    assert neural_arm.ndcg_at_10 >= 0.70
     assert neural_arm.recall_at_10 >= 0.75

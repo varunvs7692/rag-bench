@@ -145,13 +145,18 @@ def run_scifact_benchmark(
     arms: list[tuple[str, HybridRagIndex, RetrievalStrategy]] = [
         ("Contextual BM25", local_idx, RetrievalStrategy.BM25),
         ("Contextual Hybrid RRF", local_idx, RetrievalStrategy.HYBRID_RRF),
-        ("Contextual ColBERT MaxSim", local_idx, RetrievalStrategy.COLBERT_MAXSIM),
     ]
     if use_neural_rerank:
         bge_idx = HybridRagIndex(ctx_chunks, embedder=HuggingFaceBiEncoder())
+        arms.append(("Neural ColBERT MaxSim (BGE Tokens)", bge_idx, RetrievalStrategy.NEURAL_COLBERT_MAXSIM))
         arms.append(
-            ("Contextual BGE + MS-MARCO", bge_idx, RetrievalStrategy.NEURAL_BGE_CROSSENCODER)
+            ("Contextual BGE + MS-MARCO Fusion", bge_idx, RetrievalStrategy.NEURAL_BGE_CROSSENCODER)
         )
+        arms.append(
+            ("Contextual HyDE + MS-MARCO Fusion", bge_idx, RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER)
+        )
+    else:
+        arms.append(("Contextual ColBERT Subword", local_idx, RetrievalStrategy.COLBERT_MAXSIM))
 
     results: list[SciFactArmMetrics] = []
     for arm_name, idx, strat in arms:
