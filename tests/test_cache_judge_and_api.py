@@ -111,4 +111,4 @@ async def test_rag_fastapi_gateway_and_sqlite_persistence(tmp_path: Path) -> Non
 
         bench = await client.post("/api/benchmark")
         assert bench.status_code == 200
-        assert len(bench.json()["arms"]) == 6
+        assert len(bench.json()["arms"]) == 7

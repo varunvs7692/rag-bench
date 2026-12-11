@@ -40,7 +40,7 @@ def test_hybrid_rerank_retrieves_exact_technical_docs() -> None:
 @pytest.mark.asyncio
 async def test_rag_benchmark_measures_recall_and_abstention() -> None:
     summaries = await run_rag_benchmark()
-    assert len(summaries) == 6
+    assert len(summaries) == 7
     graph_arm = next(s for s in summaries if s.arm_name == "Markdown + GraphRAG Hybrid + MMR")
     assert graph_arm.recall_at_5 >= 0.85
     assert graph_arm.abstention_accuracy >= 0.85

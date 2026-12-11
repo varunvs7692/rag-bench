@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections import Counter
 from typing import Protocol
 
@@ -11,23 +10,10 @@ import numpy as np
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 
+from rag_bench.colbert import ColBERTMaxSimScorer
 from rag_bench.graph_rag import KnowledgeGraphIndex
 from rag_bench.models import Chunk, RetrievalStrategy, RetrievedChunk
-
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9_./-]+")
-
-
-def tokenize(text: str) -> list[str]:
-    """Normalize text preserving technical identifiers, flags, and underscores."""
-    tokens: list[str] = []
-    for raw in _TOKEN_RE.findall(text.lower()):
-        cleaned = raw.strip(".-/")
-        if not cleaned:
-            continue
-        tokens.append(cleaned)
-        if "_" in cleaned:
-            tokens.extend(part for part in cleaned.split("_") if len(part) >= 2)
-    return tokens
+from rag_bench.text_utils import tokenize as tokenize
 
 
 class Embedder(Protocol):
@@ -86,6 +72,7 @@ class HybridRagIndex:
         self.chunks = chunks
         self.embedder = embedder or LocalSemanticEmbedder()
         self.knowledge_graph = KnowledgeGraphIndex(chunks)
+        self.colbert_scorer = ColBERTMaxSimScorer(chunks)
         self._tokens: list[list[str]] = []
         self._tfs: list[Counter[str]] = []
         self._df: Counter[str] = Counter()
@@ -240,6 +227,20 @@ class HybridRagIndex:
                     chunk=self.chunks[i],
                     score=round(dense[i], 4),
                     dense_score=round(dense[i], 4),
+                )
+                for i in order[:top_k]
+            ]
+
+        if strategy == RetrievalStrategy.COLBERT_MAXSIM:
+            colbert = self.colbert_scorer.score_all(query)
+            order = sorted(range(n), key=lambda i: (-colbert[i], self.chunks[i].chunk_id))
+            return [
+                RetrievedChunk(
+                    chunk=self.chunks[i],
+                    score=round(colbert[i], 5),
+                    bm25_score=round(bm25[i], 4),
+                    dense_score=round(dense[i], 4),
+                    rerank_score=round(colbert[i], 5),
                 )
                 for i in order[:top_k]
             ]

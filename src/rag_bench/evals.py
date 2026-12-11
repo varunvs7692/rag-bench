@@ -49,6 +49,11 @@ DEFAULT_RAG_ARMS: tuple[RagBenchmarkArm, ...] = (
         RetrievalStrategy.GRAPH_HYBRID_RRF,
     ),
     RagBenchmarkArm(
+        "Markdown + ColBERT MaxSim",
+        ChunkingStrategy.MARKDOWN,
+        RetrievalStrategy.COLBERT_MAXSIM,
+    ),
+    RagBenchmarkArm(
         "Semantic + Hybrid RRF + MMR Rerank",
         ChunkingStrategy.SEMANTIC,
         RetrievalStrategy.HYBRID_RRF_RERANK,

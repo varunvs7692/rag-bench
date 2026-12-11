@@ -26,6 +26,7 @@ class RetrievalStrategy(StrEnum):
     HYBRID_RRF = "hybrid_rrf"
     HYBRID_RRF_RERANK = "hybrid_rrf_rerank"
     GRAPH_HYBRID_RRF = "graph_hybrid_rrf"
+    COLBERT_MAXSIM = "colbert_maxsim"
 
 
 class Document(BaseModel):

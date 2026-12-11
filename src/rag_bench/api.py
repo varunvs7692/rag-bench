@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from rag_bench.chunking import chunk_documents
 from rag_bench.corpus import get_eval_queries, get_sample_corpus
+from rag_bench.crag import CorrectiveRagAgent, CRAGTrace
 from rag_bench.evals import render_rag_benchmark_markdown, run_rag_benchmark
 from rag_bench.generator import GroundedRagPipeline
 from rag_bench.ingest import ingest_path
@@ -91,6 +92,15 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
         )
         store.log_query(resp)
         return resp
+
+    @app.post("/api/crag", response_model=CRAGTrace)
+    async def crag_endpoint(req: RagQueryRequest) -> CRAGTrace:
+        active_index: HybridRagIndex = state["index"]
+        active_pipeline: GroundedRagPipeline = state["pipeline"]
+        agent = CorrectiveRagAgent(index=active_index, pipeline=active_pipeline)
+        trace = await agent.run(query=req.query, top_k=req.top_k)
+        store.log_query(trace.response)
+        return trace
 
     @app.post("/api/ingest")
     async def ingest_endpoint(req: IngestRequest) -> dict[str, Any]:

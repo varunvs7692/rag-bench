@@ -35,6 +35,8 @@ flowchart LR
   - Cosine-similarity lookup with TTL expiration, LRU bounding, and hit-rate tracking.
 - **Knowledge GraphRAG (`NetworkX` Personalized PageRank)** ([`graph_rag.py`](src/rag_bench/graph_rag.py)):
   - Extracts domain entities and architectural relations (`ENFORCES`, `USES_LUA`, `GATED_BY`, `FUSED_WITH`) into a multi-hop entity-chunk graph, fusing PageRank proximity with BM25 and Dense SVD via 3-way RRF (`GRAPH_HYBRID_RRF`).
+- **ColBERT Late-Interaction `MaxSim` & Corrective RAG (CRAG)** ([`colbert.py`](src/rag_bench/colbert.py), [`crag.py`](src/rag_bench/crag.py)):
+  - Token-level multi-vector `MaxSim(Q, D)` scorer (`COLBERT_MAXSIM`), plus `CorrectiveRagAgent` (`POST /api/crag`) decomposing multi-hop queries, grading chunks (`CORRECT`/`AMBIGUOUS`/`INCORRECT`), rewriting ambiguous hops, and triggering fallback flags.
 - **PDF / Markdown Ingestion & SQLite Persistence** ([`ingest.py`](src/rag_bench/ingest.py), [`store.py`](src/rag_bench/store.py)):
   - Extracts page-aware PDF text via `pypdf` and Markdown/text directories via `POST /api/ingest`, persisting documents, chunks, and query audit logs in SQLite (`GET /api/logs`).
 - **Claim-Level Faithfulness Judge & Abstention Guard** ([`judge.py`](src/rag_bench/judge.py), [`generator.py`](src/rag_bench/generator.py)):
@@ -48,17 +50,19 @@ Observed locally via `ragbench eval --out BENCHMARK.md` on the 15-document techn
 
 | Pipeline Configuration | R@1 | R@3 | R@5 | MRR@5 | nDCG@5 | Faithfulness | Abstention | p50 (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Fixed + BM25 | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.11 | 1.51 |
-| Fixed + Dense | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.08 | 1.75 |
-| Markdown + Hybrid RRF | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 0.95 | 1.41 |
-| Markdown + Hybrid RRF + MMR Rerank | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.56 | 2.10 |
-| Markdown + GraphRAG Hybrid + MMR | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 4.23 | 5.24 |
-| Semantic + Hybrid RRF + MMR Rerank | 0.900 | 0.960 | 1.000 | 0.970 | 0.977 | 1.000 | 0.893 | 1.43 | 1.86 |
+| Fixed + BM25 | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.60 | 2.56 |
+| Fixed + Dense | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.52 | 2.09 |
+| Markdown + Hybrid RRF | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.02 | 1.77 |
+| Markdown + Hybrid RRF + MMR Rerank | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 1.80 | 3.04 |
+| Markdown + GraphRAG Hybrid + MMR | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 5.11 | 7.21 |
+| Markdown + ColBERT MaxSim | 0.840 | 0.980 | 0.980 | 0.927 | 0.938 | 1.000 | 0.857 | 2.21 | 3.47 |
+| Semantic + Hybrid RRF + MMR Rerank | 0.900 | 0.960 | 1.000 | 0.970 | 0.977 | 1.000 | 0.893 | 1.98 | 3.03 |
 
 ### Key Takeaways from the Data
 1. **Structure-aware Markdown chunking outperformed unsupervised semantic splitting** (`R@1`: `0.940` vs `0.900`, `R@3`: `1.000` vs `0.960`): splitting purely on sentence-to-sentence cosine drops occasionally separates section headings from their body paragraphs, whereas Markdown breadcrumb chunking preserves hierarchy context.
-2. **Multi-hop Knowledge GraphRAG latency trade-off**: Adding NetworkX Personalized PageRank across the 28-entity architectural graph adds ~3 ms p95 (`2.10 ms -> 5.24 ms`) while surfacing indirect cross-doc architectural neighbors (`q26–q28`).
-3. **Abstention edge cases (0.929)**: Out-of-corpus queries that share generic infrastructure vocabulary (`"configure"`, `"tables"`) highlight why production evidence gates benefit from stricter calibrated thresholds or cross-encoder verification.
+2. **ColBERT MaxSim vs Exact IDF Weighting**: Subword char-ngram late-interaction `MaxSim` reaches `0.980 R@3` (`3.47 ms p95`) without BM25 IDF weights, demonstrating why production ColBERT pipelines either combine lexical IDF or use contextual transformer token embeddings for Rank-1 precision.
+3. **Multi-hop Knowledge GraphRAG & CRAG**: Adding NetworkX Personalized PageRank adds ~4 ms p95 (`3.04 ms -> 7.21 ms`) while surfacing indirect cross-doc architectural neighbors (`q26–q28`), and `CorrectiveRagAgent` isolates multi-hop sub-queries and filters noisy chunks before generation.
+4. **Abstention edge cases (0.929)**: Out-of-corpus queries that share generic infrastructure vocabulary (`"configure"`, `"tables"`) highlight why production evidence gates benefit from stricter calibrated thresholds or cross-encoder verification.
 
 ## Quickstart
 
