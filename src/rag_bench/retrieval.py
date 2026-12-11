@@ -138,9 +138,7 @@ class HybridRagIndex:
         """Fine-grained phrase/heading/bigram reranker followed by MMR diversification."""
         q_lower = query.lower()
         q_set = set(query_tokens)
-        q_bigrams = {
-            (query_tokens[i], query_tokens[i + 1]) for i in range(len(query_tokens) - 1)
-        }
+        q_bigrams = {(query_tokens[i], query_tokens[i + 1]) for i in range(len(query_tokens) - 1)}
         max_bm25 = max((bm25_scores[i] for i in candidates), default=1.0) or 1.0
 
         base_rel: dict[int, float] = {}
@@ -173,6 +171,7 @@ class HybridRagIndex:
             if not selected:
                 best = max(pool, key=lambda i: base_rel[i])
             else:
+
                 def _mmr(i: int) -> float:
                     max_sim = max(
                         float(np.dot(self._dense_matrix[i], self._dense_matrix[s]))
@@ -194,6 +193,41 @@ class HybridRagIndex:
             )
             for idx in selected
         ]
+
+    def _neural_cross_encoder_rerank(
+        self,
+        *,
+        query: str,
+        bm25: list[float],
+        dense: list[float],
+        top_k: int,
+    ) -> list[RetrievedChunk]:
+        from rag_bench.neural_models import HuggingFaceCrossEncoder
+
+        if self._cross_encoder is None:
+            self._cross_encoder = HuggingFaceCrossEncoder()
+        reranker = self._cross_encoder
+        assert isinstance(reranker, HuggingFaceCrossEncoder)
+
+        n = len(self.chunks)
+        bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
+        dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
+        bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
+        dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
+        rrf = {i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)}
+        top_pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
+            : max(top_k * 3, 12)
+        ]
+        cands = [
+            RetrievedChunk(
+                chunk=self.chunks[i],
+                score=round(rrf[i], 5),
+                bm25_score=round(bm25[i], 4),
+                dense_score=round(dense[i], 4),
+            )
+            for i in top_pool
+        ]
+        return reranker.rerank(query=query, candidates=cands, top_k=top_k)
 
     def retrieve(
         self,
@@ -246,34 +280,24 @@ class HybridRagIndex:
                 for i in order[:top_k]
             ]
 
-        if strategy == RetrievalStrategy.NEURAL_BGE_CROSSENCODER:
-            from rag_bench.neural_models import HuggingFaceCrossEncoder
+        if strategy in (
+            RetrievalStrategy.NEURAL_BGE_CROSSENCODER,
+            RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER,
+        ):
+            eff_dense = dense
+            if strategy == RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER:
+                from rag_bench.contextual import hyde_blend_query_vector
 
-            if self._cross_encoder is None:
-                self._cross_encoder = HuggingFaceCrossEncoder()
-            reranker = self._cross_encoder
-            assert isinstance(reranker, HuggingFaceCrossEncoder)
+                q_hyde = hyde_blend_query_vector(query, self.embedder)
+                sims = self._dense_matrix @ q_hyde
+                eff_dense = [float(s) for s in sims]
 
-            bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
-            dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
-            bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
-            dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
-            rrf = {
-                i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)
-            }
-            top_pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
-                : max(top_k * 3, 12)
-            ]
-            cands = [
-                RetrievedChunk(
-                    chunk=self.chunks[i],
-                    score=round(rrf[i], 5),
-                    bm25_score=round(bm25[i], 4),
-                    dense_score=round(dense[i], 4),
-                )
-                for i in top_pool
-            ]
-            return reranker.rerank(query=query, candidates=cands, top_k=top_k)
+            return self._neural_cross_encoder_rerank(
+                query=query,
+                bm25=bm25,
+                dense=eff_dense,
+                top_k=top_k,
+            )
 
         bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
         dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))

@@ -28,6 +28,7 @@ class RetrievalStrategy(StrEnum):
     GRAPH_HYBRID_RRF = "graph_hybrid_rrf"
     COLBERT_MAXSIM = "colbert_maxsim"
     NEURAL_BGE_CROSSENCODER = "neural_bge_crossencoder"
+    CONTEXTUAL_HYDE_CROSSENCODER = "contextual_hyde_crossencoder"
 
 
 class Document(BaseModel):
@@ -120,7 +121,8 @@ class RagSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="RAG_", env_file=".env", extra="ignore")
 
-    provider: Literal["local", "openai"] = "local"
+    provider: Literal["local", "local_hf", "openai"] = "local"
+    local_llm_model: str = "HuggingFaceTB/SmolLM2-135M-Instruct"
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"

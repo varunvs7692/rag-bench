@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 
 from rag_bench.cache import SemanticCache
-from rag_bench.judge import verify_groundedness
+from rag_bench.judge import verify_groundedness, verify_semantic_entailment
+from rag_bench.local_llm import LocalNeuralGenerator
 from rag_bench.models import (
     Citation,
     QueryResponse,
@@ -119,8 +122,7 @@ class GroundedRagPipeline:
             return self._extractive_grounded_answer(query, retrieved)
 
         context_blocks = "\n\n".join(
-            f"[{r.chunk.chunk_id}] ({r.chunk.heading_path})\n{r.chunk.text}"
-            for r in retrieved[:5]
+            f"[{r.chunk.chunk_id}] ({r.chunk.heading_path})\n{r.chunk.text}" for r in retrieved[:5]
         )
         prompt = (
             "Answer the user question using ONLY the numbered context blocks below. "
@@ -160,6 +162,8 @@ class GroundedRagPipeline:
         strategy: RetrievalStrategy = RetrievalStrategy.HYBRID_RRF_RERANK,
         top_k: int = 5,
         use_cache: bool = True,
+        use_local_llm: bool = False,
+        semantic_judge: bool = False,
     ) -> QueryResponse:
         """Execute full RAG pipeline with semantic cache check, abstention, and verification."""
         started = time.perf_counter()
@@ -192,15 +196,20 @@ class GroundedRagPipeline:
         if self.settings.provider == "openai" and self.settings.openai_api_key:
             answer_text, citations = await self._llm_grounded_answer(query, retrieved)
             abstained = "INSUFFICIENT_EVIDENCE" in answer_text
+        elif use_local_llm or self.settings.provider == "local_hf":
+            local_gen = LocalNeuralGenerator(model_name=self.settings.local_llm_model)
+            answer_text, citations = local_gen.generate(query=query, retrieved=retrieved)
+            abstained = False
         else:
             answer_text, citations = self._extractive_grounded_answer(query, retrieved)
             abstained = False
 
-        report = verify_groundedness(
-            answer=answer_text,
-            retrieved=retrieved,
-            citations=citations,
-            abstained=abstained,
+        report = (
+            verify_semantic_entailment(answer=answer_text, retrieved=retrieved, abstained=abstained)
+            if semantic_judge
+            else verify_groundedness(
+                answer=answer_text, retrieved=retrieved, citations=citations, abstained=abstained
+            )
         )
         latency = round((time.perf_counter() - started) * 1000.0, 2)
         resp = QueryResponse(
@@ -216,3 +225,34 @@ class GroundedRagPipeline:
         if use_cache:
             self.cache.put(query, resp)
         return resp
+
+    async def stream_answer(
+        self,
+        query: str,
+        strategy: RetrievalStrategy = RetrievalStrategy.HYBRID_RRF_RERANK,
+        top_k: int = 5,
+        use_cache: bool = True,
+        use_local_llm: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield step-by-step RAG telemetry events suitable for SSE streaming."""
+        yield {"stage": "cache_check", "detail": f"Checking semantic cache for: {query[:60]}"}
+        yield {
+            "stage": "retrieve",
+            "detail": f"Running {strategy.value} over {len(self.index.chunks)} chunks",
+        }
+        resp = await self.answer(
+            query=query,
+            strategy=strategy,
+            top_k=top_k,
+            use_cache=use_cache,
+            use_local_llm=use_local_llm,
+            semantic_judge=use_local_llm,
+        )
+        yield {
+            "stage": "faithfulness_judge",
+            "detail": (
+                f"Faithfulness={resp.faithfulness_score:.2f} | "
+                f"Citations={len(resp.citations)}"
+            ),
+        }
+        yield {"stage": "complete", "response": resp.model_dump(mode="json")}

@@ -72,16 +72,8 @@ class HuggingFaceCrossEncoder:
         self.model.eval()
 
     @torch.inference_mode()
-    def rerank(
-        self,
-        query: str,
-        candidates: list[RetrievedChunk],
-        top_k: int = 5,
-    ) -> list[RetrievedChunk]:
-        """Score every `(query, chunk)` pair jointly and return top-k reranked chunks."""
-        if not candidates:
-            return []
-        pairs = [(query, c.chunk.text) for c in candidates]
+    def score_pairs(self, pairs: list[tuple[str, str]]) -> list[float]:
+        """Compute raw CrossEncoder relevance logits for `(text_a, text_b)` pairs."""
         scores: list[float] = []
         for i in range(0, len(pairs), self.batch_size):
             batch = pairs[i : i + self.batch_size]
@@ -98,6 +90,20 @@ class HuggingFaceCrossEncoder:
                 scores.append(float(logits.item()))
             else:
                 scores.extend(float(v) for v in logits.cpu().tolist())
+        return scores
+
+    @torch.inference_mode()
+    def rerank(
+        self,
+        query: str,
+        candidates: list[RetrievedChunk],
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]:
+        """Score every `(query, chunk)` pair jointly and return top-k reranked chunks."""
+        if not candidates:
+            return []
+        pairs = [(query, c.chunk.text) for c in candidates]
+        scores = self.score_pairs(pairs)
 
         reranked = [
             c.model_copy(

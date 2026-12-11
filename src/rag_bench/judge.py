@@ -112,9 +112,7 @@ def verify_groundedness(
             cited_text = " ".join(by_id.get(cid, "") for cid in refs)
             valid_refs += sum(1 for cid in refs if cid in by_id)
             evidence_tokens = (
-                (set(tokenize(cited_text)) - _STOPWORDS)
-                if cited_text
-                else all_context_tokens
+                (set(tokenize(cited_text)) - _STOPWORDS) if cited_text else all_context_tokens
             )
         else:
             evidence_tokens = all_context_tokens
@@ -139,3 +137,28 @@ def verify_groundedness(
         total_claims=len(sentences),
         unsupported_claims=unsupported,
     )
+
+
+def verify_semantic_entailment(
+    answer: str,
+    retrieved: list[RetrievedChunk],
+    abstained: bool = False,
+) -> GroundednessReport:
+    """Fuse lexical grounding checks with MS-MARCO CrossEncoder semantic claim scoring."""
+    base = verify_groundedness(
+        answer=answer, retrieved=retrieved, citations=[], abstained=abstained
+    )
+    if abstained or base.total_claims == 0 or not retrieved:
+        return base
+
+    from rag_bench.neural_models import HuggingFaceCrossEncoder
+
+    reranker = HuggingFaceCrossEncoder()
+    context_text = " ".join(r.chunk.text[:260] for r in retrieved[:3])
+    claims = [s.strip() for s in _SENTENCE_SPLIT_RE.split(answer.strip()) if s.strip()]
+    pairs = [(_CITATION_REF_RE.sub("", c).strip(), context_text) for c in claims]
+    raw_scores = reranker.score_pairs(pairs)
+    entailed = sum(1 for sc in raw_scores if float(sc) > -1.0)
+    semantic_ratio = entailed / max(1, len(claims))
+    fused = round(0.5 * base.faithfulness_score + 0.5 * semantic_ratio, 4)
+    return base.model_copy(update={"faithfulness_score": fused})

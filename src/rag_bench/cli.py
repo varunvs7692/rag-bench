@@ -63,6 +63,27 @@ def eval_cmd(
         console.print(f"Saved report to [cyan]{out}[/cyan]")
 
 
+@app.command("scifact")
+def scifact_cmd(
+    corpus_limit: Annotated[int, typer.Option(help="SciFact docs (0 = full 5183 corpus).")] = 350,
+    query_limit: Annotated[int, typer.Option(help="SciFact test queries to evaluate.")] = 30,
+) -> None:
+    """Evaluate Contextual BM25, RRF, ColBERT MaxSim, and BGE+CrossEncoder on BeIR/SciFact."""
+    from rag_bench.beir_scifact import run_scifact_benchmark
+
+    arms = run_scifact_benchmark(
+        corpus_limit=corpus_limit,
+        query_limit=query_limit,
+        use_neural_rerank=True,
+    )
+    for arm in arms:
+        console.print(
+            f"[cyan]{arm.arm_name:26s}[/cyan] docs={arm.corpus_docs} q={arm.num_queries} "
+            f"R@1={arm.recall_at_1:.3f} R@10={arm.recall_at_10:.3f} "
+            f"MRR@10={arm.mrr_at_10:.3f} NDCG@10={arm.ndcg_at_10:.3f} p95={arm.p95_latency_ms}ms"
+        )
+
+
 @app.command()
 def serve(
     host: Annotated[str, typer.Option(help="Bind host.")] = "127.0.0.1",

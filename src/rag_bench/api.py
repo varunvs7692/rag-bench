@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +11,9 @@ from fastapi import FastAPI, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+from sse_starlette.sse import EventSourceResponse
 
+from rag_bench.beir_scifact import run_scifact_benchmark
 from rag_bench.cache import SemanticCache
 from rag_bench.chunking import chunk_documents
 from rag_bench.corpus import get_eval_queries, get_sample_corpus
@@ -38,6 +42,7 @@ class RagQueryRequest(BaseModel):
     strategy: RetrievalStrategy = RetrievalStrategy.HYBRID_RRF_RERANK
     top_k: int = Field(default=5, ge=1, le=12)
     use_cache: bool = True
+    use_local_llm: bool = False
 
 
 class IngestRequest(BaseModel):
@@ -134,9 +139,29 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
             strategy=req.strategy,
             top_k=req.top_k,
             use_cache=req.use_cache,
+            use_local_llm=req.use_local_llm,
+            semantic_judge=req.use_local_llm,
         )
         store.log_query(resp)
         return resp
+
+    @app.post("/api/query/stream")
+    async def query_stream_endpoint(req: RagQueryRequest) -> EventSourceResponse:
+        active_pipeline: GroundedRagPipeline = state["pipeline"]
+
+        async def _events() -> Any:
+            async for evt in active_pipeline.stream_answer(
+                query=req.query,
+                strategy=req.strategy,
+                top_k=req.top_k,
+                use_cache=req.use_cache,
+                use_local_llm=req.use_local_llm,
+            ):
+                if evt.get("stage") == "complete" and "response" in evt:
+                    store.log_query(QueryResponse.model_validate(evt["response"]))
+                yield {"event": str(evt["stage"]), "data": json.dumps(evt)}
+
+        return EventSourceResponse(_events())
 
     @app.post("/api/crag", response_model=CRAGTrace)
     async def crag_endpoint(req: RagQueryRequest) -> CRAGTrace:
@@ -212,5 +237,17 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
             "arms": [s.model_dump(mode="json") for s in summaries],
             "markdown": render_rag_benchmark_markdown(summaries),
         }
+
+    @app.post("/api/scifact-bench")
+    async def scifact_endpoint(
+        corpus_limit: int = 300,
+        query_limit: int = 20,
+    ) -> dict[str, Any]:
+        arms = run_scifact_benchmark(
+            corpus_limit=corpus_limit,
+            query_limit=query_limit,
+            use_neural_rerank=True,
+        )
+        return {"arms": [asdict(a) for a in arms]}
 
     return app

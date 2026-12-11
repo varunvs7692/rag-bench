@@ -37,6 +37,13 @@ flowchart LR
   - Extracts domain entities and architectural relations (`ENFORCES`, `USES_LUA`, `GATED_BY`, `FUSED_WITH`) into a multi-hop entity-chunk graph, fusing PageRank proximity with BM25 and Dense SVD via 3-way RRF (`GRAPH_HYBRID_RRF`).
 - **ColBERT Late-Interaction `MaxSim` & Corrective RAG (CRAG)** ([`colbert.py`](src/rag_bench/colbert.py), [`crag.py`](src/rag_bench/crag.py)):
   - Token-level multi-vector `MaxSim(Q, D)` scorer (`COLBERT_MAXSIM`), plus `CorrectiveRagAgent` (`POST /api/crag`) decomposing multi-hop queries, grading chunks (`CORRECT`/`AMBIGUOUS`/`INCORRECT`), rewriting ambiguous hops, and triggering fallback flags.
+- **Anthropic-Style Contextual Retrieval & HyDE Expansion** ([`contextual.py`](src/rag_bench/contextual.py)):
+  - Prepends document title, hierarchical breadcrumbs, and abstract lead (`[Context | Title: ... | Section: ... | Summary: ...]`) prior to indexing.
+  - Supports **Hypothetical Document Embeddings (`HyDE`)** query blending paired with `MS-MARCO CrossEncoder` (`RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER`).
+- **Local Pretrained Neural Synthesis (`SmolLM2-135M`), Semantic NLI Judge & Streaming SSE** ([`local_llm.py`](src/rag_bench/local_llm.py), [`judge.py`](src/rag_bench/judge.py), [`api.py`](src/rag_bench/api.py)):
+  - Zero-API-key grounded generation via cached `HuggingFaceTB/SmolLM2-135M-Instruct` (`use_local_llm=True`), fused claim verification via `MS-MARCO CrossEncoder` (`verify_semantic_entailment`), and real-time `POST /api/query/stream` SSE pipeline telemetry.
+- **Public Academic `BeIR/scifact` Benchmark** ([`beir_scifact.py`](src/rag_bench/beir_scifact.py)):
+  - Fetches & evaluates real `mteb/scifact` (`corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`) directly from HuggingFace (`Recall@1`, `Recall@10`, `MRR@10`, `nDCG@10`).
 - **Real Pretrained HuggingFace Bi-Encoder & Cross-Encoder** ([`neural_models.py`](src/rag_bench/neural_models.py)):
   - Supports `BAAI/bge-small-en-v1.5` (`HuggingFaceBiEncoder`) and `cross-encoder/ms-marco-MiniLM-L-6-v2` (`HuggingFaceCrossEncoder`) as drop-in neural retrieval and reranking stages (`NEURAL_BGE_CROSSENCODER`).
 - **Multimodal Visual Layout & VLM OCR Ingestion** ([`multimodal.py`](src/rag_bench/multimodal.py)):
@@ -71,16 +78,28 @@ Observed locally via `ragbench eval --out BENCHMARK.md` on the 15-document techn
 3. **Multi-hop Knowledge GraphRAG & CRAG**: Adding NetworkX Personalized PageRank adds ~4 ms p95 (`3.04 ms -> 7.21 ms`) while surfacing indirect cross-doc architectural neighbors (`q26–q28`), and `CorrectiveRagAgent` isolates multi-hop sub-queries and filters noisy chunks before generation.
 4. **Abstention edge cases (0.929)**: Out-of-corpus queries that share generic infrastructure vocabulary (`"configure"`, `"tables"`) highlight why production evidence gates benefit from stricter calibrated thresholds or cross-encoder verification.
 
+## Public Academic `BeIR/scifact` Evaluation (300 Scientific Abstracts, 25 Test Queries)
+
+Measured via `python run.py scifact --corpus-limit 300 --query-limit 25` against real public ground-truth `qrels/test.tsv` from HuggingFace `mteb/scifact`:
+
+| Strategy (Contextual Chunks) | Recall@1 | Recall@10 | MRR@10 | nDCG@10 | p95 Latency (ms) |
+|---|---:|---:|---:|---:|---:|
+| Contextual BM25 | **0.780** | **0.960** | **0.868** | **0.892** | 11.17 |
+| Contextual BGE-small + MS-MARCO CrossEncoder | 0.700 | 0.880 | 0.787 | 0.810 | 1526.76 |
+| Contextual Hybrid RRF (BM25 + SVD) | 0.660 | 0.920 | 0.757 | 0.799 | 9.33 |
+| Contextual ColBERT Subword MaxSim | 0.160 | 0.380 | 0.235 | 0.268 | 25.87 |
+
 ## Quickstart
 
 ```bash
 cd rag-bench
-# Run tests, linter, and typechecker
+# Run linter, strict typecheck (24 files), and full test suite (15 tests)
 ruff check src tests
 mypy src
 pytest -v
 
-# Run 6-arm IR, GraphRAG & faithfulness benchmark
+# Run public BeIR/SciFact academic benchmark + 7-arm structural ablation
+python run.py scifact --corpus-limit 300 --query-limit 25
 ragbench eval --out BENCHMARK.md
 
 # Query interactively via CLI
