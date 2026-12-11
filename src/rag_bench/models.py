@@ -27,6 +27,7 @@ class RetrievalStrategy(StrEnum):
     HYBRID_RRF_RERANK = "hybrid_rrf_rerank"
     GRAPH_HYBRID_RRF = "graph_hybrid_rrf"
     COLBERT_MAXSIM = "colbert_maxsim"
+    NEURAL_BGE_CROSSENCODER = "neural_bge_crossencoder"
 
 
 class Document(BaseModel):
@@ -127,6 +128,11 @@ class RagSettings(BaseSettings):
     cache_ttl_sec: float = 3600.0
     cache_max_entries: int = 256
     db_path: str = ".rag_runs/rag.db"
+    embedder_backend: Literal["local", "bge"] = "local"
+    bge_model: str = "BAAI/bge-small-en-v1.5"
+    cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    redis_url: str | None = None
+    pgvector_dsn: str | None = None
 
 
 @lru_cache(maxsize=1)

@@ -73,6 +73,7 @@ class HybridRagIndex:
         self.embedder = embedder or LocalSemanticEmbedder()
         self.knowledge_graph = KnowledgeGraphIndex(chunks)
         self.colbert_scorer = ColBERTMaxSimScorer(chunks)
+        self._cross_encoder: object | None = None
         self._tokens: list[list[str]] = []
         self._tfs: list[Counter[str]] = []
         self._df: Counter[str] = Counter()
@@ -244,6 +245,35 @@ class HybridRagIndex:
                 )
                 for i in order[:top_k]
             ]
+
+        if strategy == RetrievalStrategy.NEURAL_BGE_CROSSENCODER:
+            from rag_bench.neural_models import HuggingFaceCrossEncoder
+
+            if self._cross_encoder is None:
+                self._cross_encoder = HuggingFaceCrossEncoder()
+            reranker = self._cross_encoder
+            assert isinstance(reranker, HuggingFaceCrossEncoder)
+
+            bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
+            dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
+            bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
+            dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
+            rrf = {
+                i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)
+            }
+            top_pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
+                : max(top_k * 3, 12)
+            ]
+            cands = [
+                RetrievedChunk(
+                    chunk=self.chunks[i],
+                    score=round(rrf[i], 5),
+                    bm25_score=round(bm25[i], 4),
+                    dense_score=round(dense[i], 4),
+                )
+                for i in top_pool
+            ]
+            return reranker.rerank(query=query, candidates=cands, top_k=top_k)
 
         bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
         dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))

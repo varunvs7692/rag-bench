@@ -37,6 +37,12 @@ flowchart LR
   - Extracts domain entities and architectural relations (`ENFORCES`, `USES_LUA`, `GATED_BY`, `FUSED_WITH`) into a multi-hop entity-chunk graph, fusing PageRank proximity with BM25 and Dense SVD via 3-way RRF (`GRAPH_HYBRID_RRF`).
 - **ColBERT Late-Interaction `MaxSim` & Corrective RAG (CRAG)** ([`colbert.py`](src/rag_bench/colbert.py), [`crag.py`](src/rag_bench/crag.py)):
   - Token-level multi-vector `MaxSim(Q, D)` scorer (`COLBERT_MAXSIM`), plus `CorrectiveRagAgent` (`POST /api/crag`) decomposing multi-hop queries, grading chunks (`CORRECT`/`AMBIGUOUS`/`INCORRECT`), rewriting ambiguous hops, and triggering fallback flags.
+- **Real Pretrained HuggingFace Bi-Encoder & Cross-Encoder** ([`neural_models.py`](src/rag_bench/neural_models.py)):
+  - Supports `BAAI/bge-small-en-v1.5` (`HuggingFaceBiEncoder`) and `cross-encoder/ms-marco-MiniLM-L-6-v2` (`HuggingFaceCrossEncoder`) as drop-in neural retrieval and reranking stages (`NEURAL_BGE_CROSSENCODER`).
+- **Multimodal Visual Layout & VLM OCR Ingestion** ([`multimodal.py`](src/rag_bench/multimodal.py)):
+  - OpenCV (`cv2`) adaptive grid/table/diagram region detector + `POST /api/ingest/upload` supporting `.pdf`, `.md`, `.png`, `.jpg` with optional OpenAI-compatible Vision OCR.
+- **PostgreSQL `pgvector` HNSW & Distributed Redis Cache** ([`pgvector_store.py`](src/rag_bench/pgvector_store.py), [`redis_cache.py`](src/rag_bench/redis_cache.py)):
+  - Production `pgvector` HNSW cosine distance store (`<=>`) and Redis TTL semantic cache with automatic local SQLite/in-memory fallback.
 - **PDF / Markdown Ingestion & SQLite Persistence** ([`ingest.py`](src/rag_bench/ingest.py), [`store.py`](src/rag_bench/store.py)):
   - Extracts page-aware PDF text via `pypdf` and Markdown/text directories via `POST /api/ingest`, persisting documents, chunks, and query audit logs in SQLite (`GET /api/logs`).
 - **Claim-Level Faithfulness Judge & Abstention Guard** ([`judge.py`](src/rag_bench/judge.py), [`generator.py`](src/rag_bench/generator.py)):
@@ -57,6 +63,7 @@ Observed locally via `ragbench eval --out BENCHMARK.md` on the 15-document techn
 | Markdown + GraphRAG Hybrid + MMR | 0.940 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.929 | 5.11 | 7.21 |
 | Markdown + ColBERT MaxSim | 0.840 | 0.980 | 0.980 | 0.927 | 0.938 | 1.000 | 0.857 | 2.21 | 3.47 |
 | Semantic + Hybrid RRF + MMR Rerank | 0.900 | 0.960 | 1.000 | 0.970 | 0.977 | 1.000 | 0.893 | 1.98 | 3.03 |
+| **Markdown + Hybrid RRF + MS-MARCO CrossEncoder (CPU Neural)** | **0.940** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **0.929** | **431.34** | **614.42** |
 
 ### Key Takeaways from the Data
 1. **Structure-aware Markdown chunking outperformed unsupervised semantic splitting** (`R@1`: `0.940` vs `0.900`, `R@3`: `1.000` vs `0.960`): splitting purely on sentence-to-sentence cosine drops occasionally separates section headings from their body paragraphs, whereas Markdown breadcrumb chunking preserves hierarchy context.

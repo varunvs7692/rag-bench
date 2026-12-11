@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from rag_bench.cache import SemanticCache
 from rag_bench.chunking import chunk_documents
 from rag_bench.corpus import get_eval_queries, get_sample_corpus
 from rag_bench.crag import CorrectiveRagAgent, CRAGTrace
@@ -22,7 +24,8 @@ from rag_bench.models import (
     RetrievalStrategy,
     get_settings,
 )
-from rag_bench.retrieval import HybridRagIndex
+from rag_bench.multimodal import ingest_image_document
+from rag_bench.retrieval import Embedder, HybridRagIndex
 from rag_bench.store import RagSqliteStore
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
@@ -44,6 +47,37 @@ class IngestRequest(BaseModel):
     chunking: ChunkingStrategy = ChunkingStrategy.MARKDOWN
 
 
+def _build_embedder(cfg: RagSettings) -> Embedder | None:
+    if cfg.embedder_backend == "bge":
+        from rag_bench.neural_models import HuggingFaceBiEncoder
+
+        return HuggingFaceBiEncoder(model_name=cfg.bge_model)
+    return None
+
+
+def _build_cache(embedder: Embedder, cfg: RagSettings) -> SemanticCache:
+    if cfg.redis_url:
+        try:
+            from rag_bench.redis_cache import RedisSemanticCache
+
+            rc = RedisSemanticCache(
+                redis_url=cfg.redis_url,
+                embedder=embedder,
+                threshold=cfg.cache_threshold,
+                ttl_sec=cfg.cache_ttl_sec,
+            )
+            rc.client.ping()
+            return rc  # type: ignore[return-value]
+        except Exception:
+            pass
+    return SemanticCache(
+        embedder=embedder,
+        threshold=cfg.cache_threshold,
+        ttl_sec=cfg.cache_ttl_sec,
+        max_entries=cfg.cache_max_entries,
+    )
+
+
 def create_app(settings: RagSettings | None = None) -> FastAPI:
     """Create configured FastAPI app with pre-indexed Markdown knowledge corpus."""
     cfg = settings or get_settings()
@@ -51,8 +85,12 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     docs = get_sample_corpus()
     chunks = chunk_documents(docs, strategy=ChunkingStrategy.MARKDOWN)
     store.save_corpus(docs, chunks)
-    index = HybridRagIndex(chunks)
-    pipeline = GroundedRagPipeline(index=index, settings=cfg)
+    index = HybridRagIndex(chunks, embedder=_build_embedder(cfg))
+    pipeline = GroundedRagPipeline(
+        index=index,
+        settings=cfg,
+        cache=_build_cache(index.embedder, cfg),
+    )
     state: dict[str, Any] = {
         "docs": docs,
         "chunks": chunks,
@@ -62,8 +100,15 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="RAG Bench Gateway",
-        version="0.1.0",
-        description="Hybrid RAG + Semantic Cache + Automated IR/Faithfulness Benchmark Gateway.",
+        version="0.2.0",
+        description="Neural Hybrid RAG + GraphRAG + ColBERT + CRAG + Multimodal + Semantic Cache.",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     @app.get("/", response_class=HTMLResponse)
@@ -108,12 +153,46 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
         merged_docs = [*state["docs"], *new_docs]
         new_chunks = chunk_documents(merged_docs, strategy=req.chunking)
         store.save_corpus(new_docs, new_chunks)
-        new_index = HybridRagIndex(new_chunks)
+        new_index = HybridRagIndex(new_chunks, embedder=_build_embedder(cfg))
         state["docs"] = merged_docs
         state["chunks"] = new_chunks
         state["index"] = new_index
-        state["pipeline"] = GroundedRagPipeline(index=new_index, settings=cfg)
+        state["pipeline"] = GroundedRagPipeline(
+            index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
+        )
         return {"ingested_docs": len(new_docs), "total_chunks": len(new_chunks)}
+
+    @app.post("/api/ingest/upload")
+    async def upload_multimodal(file: UploadFile) -> dict[str, Any]:
+        import tempfile
+
+        suffix = Path(file.filename or "upload.txt").suffix.lower()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(await file.read())
+            tmp_path = Path(tmp.name)
+        try:
+            if suffix in {".png", ".jpg", ".jpeg"}:
+                doc = await ingest_image_document(tmp_path, vision_api_key=cfg.openai_api_key)
+                new_docs = [doc]
+            else:
+                new_docs = ingest_path(tmp_path)
+            merged_docs = [*state["docs"], *new_docs]
+            new_chunks = chunk_documents(merged_docs, strategy=ChunkingStrategy.MARKDOWN)
+            store.save_corpus(new_docs, new_chunks)
+            new_index = HybridRagIndex(new_chunks, embedder=_build_embedder(cfg))
+            state["docs"] = merged_docs
+            state["chunks"] = new_chunks
+            state["index"] = new_index
+            state["pipeline"] = GroundedRagPipeline(
+                index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
+            )
+            return {
+                "filename": file.filename,
+                "ingested_docs": len(new_docs),
+                "total_chunks": len(new_chunks),
+            }
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     @app.get("/api/cache/stats")
     async def cache_stats() -> dict[str, float | int]:

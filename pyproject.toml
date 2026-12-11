@@ -21,6 +21,12 @@ dependencies = [
     "sse-starlette>=2.1.0",
     "pypdf>=4.0.0",
     "networkx>=3.3",
+    "transformers>=4.45.0",
+    "torch>=2.2.0",
+    "opencv-python>=4.9.0",
+    "redis>=5.0.0",
+    "psycopg[binary]>=3.2.0",
+    "pgvector>=0.3.0",
 ]
 
 [project.optional-dependencies]
@@ -60,5 +66,14 @@ mypy_path = "src"
 packages = ["rag_bench"]
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "sse_starlette.*", "networkx.*"]
+module = [
+    "sklearn.*",
+    "sse_starlette.*",
+    "networkx.*",
+    "cv2.*",
+    "transformers.*",
+    "psycopg.*",
+    "pgvector.*",
+    "redis.*",
+]
 ignore_missing_imports = true
