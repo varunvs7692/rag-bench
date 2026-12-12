@@ -7,6 +7,7 @@ name = "rag-bench"
 version = "0.1.0"
 description = "Eval-driven Hybrid RAG engine with structure-aware chunking, BM25+Dense RRF, MMR reranking, semantic cache, and IR/faithfulness benchmarks."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.10.0",
