@@ -47,3 +47,17 @@ def test_rag_pii_auth_rate_limit_and_metrics(tmp_path: Path) -> None:
     assert metrics.status_code == 200
     assert 'pii_redactions_total{service="rag-bench"} 1' in metrics.text
     assert "security_rate_limited_total" in metrics.text
+
+    fresh_app = create_app(RagSettings(db_path=str(tmp_path / "rag2.db")))
+    fresh_client = TestClient(fresh_app)
+    a = fresh_client.post(
+        "/api/query",
+        json={"query": "How to index a skewed Postgres jobs table?", "strategy": "bm25"},
+    ).json()
+    b = fresh_client.post(
+        "/api/query",
+        json={"query": "How to index a skewed Postgres jobs table?", "strategy": "colbert_maxsim"},
+    ).json()
+    assert a["strategy"] == "bm25"
+    assert b["strategy"] == "colbert_maxsim"
+    assert b["cache_hit"] is False

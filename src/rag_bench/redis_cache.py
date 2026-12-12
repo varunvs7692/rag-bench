@@ -32,8 +32,8 @@ class RedisSemanticCache:
         self.max_scan = max_scan
         self.prefix = prefix
 
-    def lookup(self, query: str) -> tuple[QueryResponse | None, float]:
-        """Search active Redis cache entries by cosine similarity."""
+    def lookup(self, query: str, tag: str = "") -> tuple[QueryResponse | None, float]:
+        """Search active Redis cache entries matching `tag` by cosine similarity."""
         q_vec = self.embedder.embed_query(query)
         best_sim = -1.0
         best_payload: str | None = None
@@ -44,6 +44,8 @@ class RedisSemanticCache:
             if not raw:
                 continue
             item = json.loads(raw)
+            if item.get("tag", "") != tag:
+                continue
             emb = np.asarray(item["embedding"], dtype=np.float64)
             if emb.shape != q_vec.shape:
                 continue
@@ -62,13 +64,14 @@ class RedisSemanticCache:
         self.client.incr(f"{self.prefix}misses")
         return None, round(max(0.0, best_sim), 4)
 
-    def put(self, query: str, response: QueryResponse) -> None:
+    def put(self, query: str, response: QueryResponse, tag: str = "") -> None:
         """Persist query embedding and serialized response into Redis with TTL."""
         emb = self.embedder.embed_query(query)
         entry_id = uuid.uuid4().hex[:12]
         payload = json.dumps(
             {
                 "query": query,
+                "tag": tag,
                 "embedding": emb.tolist(),
                 "response": response.model_dump_json(),
             }

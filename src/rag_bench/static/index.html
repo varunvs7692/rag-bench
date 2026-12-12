@@ -42,6 +42,9 @@
       <div class="row">
         <input id="queryInput" value="How do I index a skewed Postgres jobs table with mostly archived rows?" />
         <select id="strategySelect">
+          <option value="contextual_hyde_crossencoder">Contextual HyDE + MS-MARCO CrossEncoder</option>
+          <option value="neural_colbert_maxsim">Neural ColBERT MaxSim (BGE Tokens)</option>
+          <option value="neural_bge_crossencoder">Neural BGE + MS-MARCO CrossEncoder</option>
           <option value="graph_hybrid_rrf">GraphRAG + Hybrid RRF + MMR</option>
           <option value="colbert_maxsim">ColBERT Late-Interaction MaxSim</option>
           <option value="hybrid_rrf_rerank">Hybrid RRF + MMR Rerank</option>

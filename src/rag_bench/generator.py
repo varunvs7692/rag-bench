@@ -167,8 +167,10 @@ class GroundedRagPipeline:
     ) -> QueryResponse:
         """Execute full RAG pipeline with semantic cache check, abstention, and verification."""
         started = time.perf_counter()
+        eff_local_llm = use_local_llm or self.settings.provider == "local_hf"
+        cache_tag = f"{strategy.value}|llm={int(eff_local_llm)}"
         if use_cache:
-            cached, sim = self.cache.lookup(query)
+            cached, sim = self.cache.lookup(query, tag=cache_tag)
             if cached is not None:
                 return cached.model_copy(
                     update={"latency_ms": round((time.perf_counter() - started) * 1000.0, 2)}
@@ -190,7 +192,7 @@ class GroundedRagPipeline:
                 strategy=strategy.value,
             )
             if use_cache:
-                self.cache.put(query, resp)
+                self.cache.put(query, resp, tag=cache_tag)
             return resp
 
         if self.settings.provider == "openai" and self.settings.openai_api_key:
@@ -223,7 +225,7 @@ class GroundedRagPipeline:
             strategy=strategy.value,
         )
         if use_cache:
-            self.cache.put(query, resp)
+            self.cache.put(query, resp, tag=cache_tag)
         return resp
 
     async def stream_answer(

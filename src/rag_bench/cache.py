@@ -18,6 +18,7 @@ class _CacheEntry:
     embedding: np.ndarray
     response: QueryResponse
     expires_at: float
+    tag: str = ""
 
 
 class SemanticCache:
@@ -43,8 +44,8 @@ class SemanticCache:
         for k in expired_keys:
             del self._entries[k]
 
-    def lookup(self, query: str) -> tuple[QueryResponse | None, float]:
-        """Find highest-similarity unexpired cached response above threshold."""
+    def lookup(self, query: str, tag: str = "") -> tuple[QueryResponse | None, float]:
+        """Find highest-similarity unexpired cached response above threshold for `tag`."""
         now = time.monotonic()
         self._evict_expired(now)
         if not self._entries:
@@ -55,6 +56,8 @@ class SemanticCache:
         best_key: str | None = None
         best_sim = -1.0
         for key, entry in self._entries.items():
+            if entry.tag != tag:
+                continue
             sim = float(np.dot(q_vec, entry.embedding))
             if sim > best_sim:
                 best_sim = sim
@@ -71,11 +74,11 @@ class SemanticCache:
         self.misses += 1
         return None, round(max(0.0, best_sim), 4)
 
-    def put(self, query: str, response: QueryResponse) -> None:
+    def put(self, query: str, response: QueryResponse, tag: str = "") -> None:
         """Insert a query response into the semantic cache with LRU bounding."""
         now = time.monotonic()
         self._evict_expired(now)
-        key = query.strip().lower()
+        key = f"{tag}::{query.strip().lower()}"
         if key in self._entries:
             del self._entries[key]
         elif len(self._entries) >= self.max_entries:
@@ -86,6 +89,7 @@ class SemanticCache:
             embedding=emb,
             response=response,
             expires_at=now + self.ttl_sec,
+            tag=tag,
         )
 
     def stats(self) -> dict[str, float | int]:
