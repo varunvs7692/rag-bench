@@ -28,9 +28,11 @@ def test_rag_pii_auth_rate_limit_and_metrics(tmp_path: Path) -> None:
     client = TestClient(app)
 
     assert client.get("/health").status_code == 200
+    assert client.get("/metrics").status_code == 401
     assert client.get("/api/cache/stats").status_code == 401
 
     h = {"Authorization": "Bearer rag-secret"}
+    assert client.post("/api/ingest", headers=h, json={"path": "../../etc"}).status_code == 403
     r1 = client.post(
         "/api/query",
         headers=h,
@@ -40,12 +42,15 @@ def test_rag_pii_auth_rate_limit_and_metrics(tmp_path: Path) -> None:
         },
     )
     assert r1.status_code == 200
-    assert client.get("/api/cache/stats", headers=h).status_code == 200
     assert client.get("/api/cache/stats", headers=h).status_code == 429
+    assert client.get("/unmatched_probe_xyz").status_code == 404
 
-    metrics = client.get("/metrics")
+    metrics = client.get("/metrics", headers=h)
     assert metrics.status_code == 200
     assert 'pii_redactions_total{service="rag-bench"} 1' in metrics.text
+    assert 'path="/api/ingest"' in metrics.text
+    assert 'path="/unmatched"' in metrics.text
+    assert "unmatched_probe_xyz" not in metrics.text
     assert "security_rate_limited_total" in metrics.text
 
     fresh_app = create_app(RagSettings(db_path=str(tmp_path / "rag2.db")))

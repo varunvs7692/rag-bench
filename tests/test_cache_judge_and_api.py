@@ -85,7 +85,7 @@ async def test_rag_fastapi_gateway_and_sqlite_persistence(tmp_path: Path) -> Non
     assert len(store.load_documents()) == 1
     assert len(store.load_chunks()) == len(chunks)
 
-    app = create_app(RagSettings(db_path=str(db_file)))
+    app = create_app(RagSettings(db_path=str(db_file), allowed_ingest_root=str(tmp_path)))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         health = await client.get("/health")

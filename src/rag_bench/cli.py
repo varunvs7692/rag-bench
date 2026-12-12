@@ -53,7 +53,7 @@ def eval_cmd(
         Path | None, typer.Option(help="Optional path to save Markdown benchmark report.")
     ] = None,
 ) -> None:
-    """Run the 5-arm chunking & retrieval benchmark across 20 queries."""
+    """Run the 7-arm chunking & retrieval benchmark across 28 queries."""
     summaries = asyncio.run(run_rag_benchmark(settings=get_settings()))
     md = render_rag_benchmark_markdown(summaries)
     console.print(md)

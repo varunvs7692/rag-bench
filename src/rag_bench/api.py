@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, UploadFile
+from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -34,6 +34,40 @@ from rag_bench.security_metrics import RagPrometheusRegistry, RagSecurityMiddlew
 from rag_bench.store import RagSqliteStore
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+_BLOCKED_INGEST_PATTERNS = (
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".env",
+    ".git/",
+    "id_rsa",
+    "id_ed25519",
+    ".pem",
+    ".key",
+    "/etc/",
+    "/root/",
+    "credentials",
+)
+
+
+def _confine_ingest_path(raw_path: str, allowed_root: Path) -> Path:
+    """Resolve an ingest path strictly within `allowed_root`, blocking sensitive locations."""
+    normalized = raw_path.strip().replace("\\", "/").lower()
+    for pat in _BLOCKED_INGEST_PATTERNS:
+        if pat in normalized:
+            raise HTTPException(status_code=403, detail=f"Blocked sensitive path pattern: {pat}")
+
+    root = allowed_root.resolve()
+    p = Path(raw_path).expanduser()
+    target = p.resolve() if p.is_absolute() else (root / p).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Ingest path escapes allowed root directory.",
+        ) from exc
+    return target
 
 
 class RagQueryRequest(BaseModel):
@@ -87,6 +121,7 @@ def _build_cache(embedder: Embedder, cfg: RagSettings) -> SemanticCache:
 def create_app(settings: RagSettings | None = None) -> FastAPI:
     """Create configured FastAPI app with pre-indexed Markdown knowledge corpus."""
     cfg = settings or get_settings()
+    ingest_root = Path(cfg.allowed_ingest_root or ".").resolve()
     store = RagSqliteStore(Path(cfg.db_path))
     docs = get_sample_corpus()
     chunks = chunk_documents(docs, strategy=ChunkingStrategy.MARKDOWN)
@@ -116,10 +151,11 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
         api_key=cfg.api_key,
         rate_limit_rpm=cfg.rate_limit_rpm,
     )
+    allow_creds = "*" not in cfg.cors_origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=cfg.cors_origins,
+        allow_credentials=allow_creds,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -192,7 +228,8 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
 
     @app.post("/api/ingest")
     async def ingest_endpoint(req: IngestRequest) -> dict[str, Any]:
-        new_docs = ingest_path(Path(req.path))
+        safe_target = _confine_ingest_path(req.path, ingest_root)
+        new_docs = ingest_path(safe_target)
         merged_docs = [*state["docs"], *new_docs]
         new_chunks = chunk_documents(merged_docs, strategy=req.chunking)
         store.save_corpus(new_docs, new_chunks)

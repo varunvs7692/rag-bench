@@ -24,5 +24,5 @@ jobs:
           mypy src
       - name: Run fast CI tests
         run: pytest -m "not slow" -q --cov=rag_bench --cov-report=term-missing
-      - name: Run 5-arm RAG benchmark
+      - name: Run 7-arm RAG benchmark
         run: ragbench eval

@@ -2,7 +2,7 @@
 
 ![Live Contextual RAG SSE Stream, Faithfulness Meter & Citations](docs/console_rag.png)
 
-A production-oriented Retrieval-Augmented Generation (RAG) and evaluation system built from first principles without opaque wrapper abstractions. Features **Token-Level Neural ColBERT `MaxSim`**, **Anthropic-style Contextual Retrieval + HyDE**, **Public `BeIR/scifact` Benchmarking**, **Local `SmolLM2-135M` + CrossEncoder NLI Claim Judge**, **OpenCV Multimodal Upload**, **`pgvector` HNSW + `RedisSemanticCache`**, **Automatic PII Scrubbing + Bearer Auth + Rate Limiter + Prometheus `/metrics`** ([`security_metrics.py`](src/rag_bench/security_metrics.py)).
+A production-oriented Retrieval-Augmented Generation (RAG) and evaluation system built from first principles without opaque wrapper abstractions. Features **Token-Level Neural ColBERT `MaxSim`**, **Contextual Retrieval + Deterministic HyDE**, **Public `BeIR/scifact` Benchmarking**, **Local `SmolLM2-135M` + MS-MARCO CrossEncoder Groundedness Scorer**, **OpenCV Multimodal Upload**, **`pgvector` HNSW + `RedisSemanticCache`**, **Automatic PII Scrubbing + Bearer Auth + Rate Limiter + Prometheus `/metrics`** ([`security_metrics.py`](src/rag_bench/security_metrics.py)).
 
 ## Architecture
 
@@ -39,11 +39,11 @@ flowchart LR
   - Extracts domain entities and architectural relations (`ENFORCES`, `USES_LUA`, `GATED_BY`, `FUSED_WITH`) into a multi-hop entity-chunk graph, fusing PageRank proximity with BM25 and Dense SVD via 3-way RRF (`GRAPH_HYBRID_RRF`).
 - **ColBERT Late-Interaction `MaxSim` & Corrective RAG (CRAG)** ([`colbert.py`](src/rag_bench/colbert.py), [`crag.py`](src/rag_bench/crag.py)):
   - Token-level multi-vector `MaxSim(Q, D)` scorer (`COLBERT_MAXSIM`), plus `CorrectiveRagAgent` (`POST /api/crag`) decomposing multi-hop queries, grading chunks (`CORRECT`/`AMBIGUOUS`/`INCORRECT`), rewriting ambiguous hops, and triggering fallback flags.
-- **Anthropic-Style Contextual Retrieval & HyDE Expansion** ([`contextual.py`](src/rag_bench/contextual.py)):
+- **Anthropic-Style Contextual Retrieval & Deterministic HyDE Expansion** ([`contextual.py`](src/rag_bench/contextual.py)):
   - Prepends document title, hierarchical breadcrumbs, and abstract lead (`[Context | Title: ... | Section: ... | Summary: ...]`) prior to indexing.
-  - Supports **Hypothetical Document Embeddings (`HyDE`)** query blending paired with `MS-MARCO CrossEncoder` (`RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER`).
-- **Local Pretrained Neural Synthesis (`SmolLM2-135M`), Semantic NLI Judge & Streaming SSE** ([`local_llm.py`](src/rag_bench/local_llm.py), [`judge.py`](src/rag_bench/judge.py), [`api.py`](src/rag_bench/api.py)):
-  - Zero-API-key grounded generation via cached `HuggingFaceTB/SmolLM2-135M-Instruct` (`use_local_llm=True`), fused claim verification via `MS-MARCO CrossEncoder` (`verify_semantic_entailment`), and real-time `POST /api/query/stream` SSE pipeline telemetry.
+  - Uses deterministic heuristic query-passage synthesis (`synthesize_hyde_passage`, zero API key) paired with `MS-MARCO CrossEncoder` (`RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER`).
+- **Local Pretrained Neural Synthesis (`SmolLM2-135M`), CrossEncoder Relevance Groundedness Scorer & Streaming SSE** ([`local_llm.py`](src/rag_bench/local_llm.py), [`judge.py`](src/rag_bench/judge.py), [`api.py`](src/rag_bench/api.py)):
+  - Zero-API-key grounded generation via cached `HuggingFaceTB/SmolLM2-135M-Instruct` (`use_local_llm=True`), fused claim verification via `cross-encoder/ms-marco-MiniLM-L-6-v2` (`verify_semantic_entailment` — relevance-based CrossEncoder heuristic fused with lexical overlap, not an MNLI classifier), and real-time `POST /api/query/stream` SSE pipeline telemetry.
 - **Public Academic `BeIR/scifact` Benchmark** ([`beir_scifact.py`](src/rag_bench/beir_scifact.py)):
   - Fetches & evaluates real `mteb/scifact` (`corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`) directly from HuggingFace (`Recall@1`, `Recall@10`, `MRR@10`, `nDCG@10`).
 - **Real Pretrained HuggingFace Bi-Encoder & Cross-Encoder** ([`neural_models.py`](src/rag_bench/neural_models.py)):

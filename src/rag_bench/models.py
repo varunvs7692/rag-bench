@@ -139,6 +139,15 @@ class RagSettings(BaseSettings):
     api_key: str | None = None
     rate_limit_rpm: int = 240
     redact_pii_enabled: bool = True
+    allowed_ingest_root: str | None = None
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+            "http://127.0.0.1:8001",
+            "http://localhost:8001",
+        ]
+    )
 
 
 @lru_cache(maxsize=1)

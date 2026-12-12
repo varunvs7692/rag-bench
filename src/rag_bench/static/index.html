@@ -53,7 +53,7 @@
           <option value="dense">Dense Vector (SVD)</option>
         </select>
         <button id="askBtn">Run Query</button>
-        <button id="benchBtn" class="sec">Run 5-Arm IR Benchmark</button>
+        <button id="benchBtn" class="sec">Run 7-Arm IR Benchmark</button>
       </div>
       <div id="cacheStats" class="badge" style="margin-top:10px;"></div>
     </div>
@@ -69,7 +69,7 @@
 
     <div class="card">
       <strong>Retrieval &amp; Faithfulness Benchmark Matrix</strong>
-      <div id="benchBox" class="badge" style="margin-top:8px;">Click "Run 5-Arm IR Benchmark" to evaluate chunking &amp; retrieval strategies.</div>
+      <div id="benchBox" class="badge" style="margin-top:8px;">Click "Run 7-Arm IR Benchmark" to evaluate chunking &amp; retrieval strategies.</div>
     </div>
   </main>
   <script>
@@ -124,7 +124,7 @@
         `;
       } finally {
         el('benchBtn').disabled = false;
-        el('benchBtn').textContent = 'Run 5-Arm IR Benchmark';
+        el('benchBtn').textContent = 'Run 7-Arm IR Benchmark';
       }
     };
     init();
