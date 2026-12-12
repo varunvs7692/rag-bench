@@ -148,12 +148,18 @@ def run_scifact_benchmark(
     ]
     if use_neural_rerank:
         bge_idx = HybridRagIndex(ctx_chunks, embedder=HuggingFaceBiEncoder())
-        arms.append(("Neural ColBERT MaxSim (BGE Tokens)", bge_idx, RetrievalStrategy.NEURAL_COLBERT_MAXSIM))
+        arms.append(
+            ("Neural ColBERT MaxSim (BGE Tokens)", bge_idx, RetrievalStrategy.NEURAL_COLBERT_MAXSIM)
+        )
         arms.append(
             ("Contextual BGE + MS-MARCO Fusion", bge_idx, RetrievalStrategy.NEURAL_BGE_CROSSENCODER)
         )
         arms.append(
-            ("Contextual HyDE + MS-MARCO Fusion", bge_idx, RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER)
+            (
+                "Contextual HyDE + MS-MARCO Fusion",
+                bge_idx,
+                RetrievalStrategy.CONTEXTUAL_HYDE_CROSSENCODER,
+            )
         )
     else:
         arms.append(("Contextual ColBERT Subword", local_idx, RetrievalStrategy.COLBERT_MAXSIM))

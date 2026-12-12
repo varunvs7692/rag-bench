@@ -162,7 +162,9 @@ class NeuralColBERTEncoder:
 
     def score_candidates(self, query: str, candidate_indices: list[int]) -> dict[int, float]:
         """Compute exact ColBERT SumMaxSim(Q, D) over selected candidate indices."""
-        q_mat = self._encode_tokens([f"Represent this sentence for searching relevant passages: {query}"])[0]
+        q_mat = self._encode_tokens(
+            [f"Represent this sentence for searching relevant passages: {query}"]
+        )[0]
         scores: dict[int, float] = {}
         for idx in candidate_indices:
             d_mat = self._doc_token_embs[idx]

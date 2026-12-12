@@ -312,9 +312,7 @@ class HybridRagIndex:
             dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
             bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
             dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
-            rrf = {
-                i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)
-            }
+            rrf = {i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)}
             pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
                 : max(top_k * 4, 40)
             ]
@@ -323,10 +321,12 @@ class HybridRagIndex:
             max_bm25 = max([bm25[i] for i in pool] + [1e-6])
             scored_nc = sorted(
                 pool,
-                key=lambda i: -(
-                    0.55 * (maxsim_map[i] / max_ms)
-                    + 0.25 * (bm25[i] / max_bm25)
-                    + 0.20 * max(0.0, dense[i])
+                key=lambda i: (
+                    -(
+                        0.55 * (maxsim_map[i] / max_ms)
+                        + 0.25 * (bm25[i] / max_bm25)
+                        + 0.20 * max(0.0, dense[i])
+                    )
                 ),
             )
             return [

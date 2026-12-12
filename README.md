@@ -78,16 +78,17 @@ Observed locally via `ragbench eval --out BENCHMARK.md` on the 15-document techn
 3. **Multi-hop Knowledge GraphRAG & CRAG**: Adding NetworkX Personalized PageRank adds ~4 ms p95 (`3.04 ms -> 7.21 ms`) while surfacing indirect cross-doc architectural neighbors (`q26–q28`), and `CorrectiveRagAgent` isolates multi-hop sub-queries and filters noisy chunks before generation.
 4. **Abstention edge cases (0.929)**: Out-of-corpus queries that share generic infrastructure vocabulary (`"configure"`, `"tables"`) highlight why production evidence gates benefit from stricter calibrated thresholds or cross-encoder verification.
 
-## Public Academic `BeIR/scifact` Evaluation (300 Scientific Abstracts, 25 Test Queries)
+## Public Academic `BeIR/scifact` Evaluation (350 Scientific Abstracts, 25 Test Queries)
 
-Measured via `python run.py scifact --corpus-limit 300 --query-limit 25` against real public ground-truth `qrels/test.tsv` from HuggingFace `mteb/scifact`:
+Measured via `python run.py scifact --corpus-limit 350 --query-limit 25` against real public ground-truth `qrels/test.tsv` from HuggingFace `mteb/scifact`:
 
 | Strategy (Contextual Chunks) | Recall@1 | Recall@10 | MRR@10 | nDCG@10 | p95 Latency (ms) |
 |---|---:|---:|---:|---:|---:|
-| Contextual BM25 | **0.780** | **0.960** | **0.868** | **0.892** | 11.17 |
-| Contextual BGE-small + MS-MARCO CrossEncoder | 0.700 | 0.880 | 0.787 | 0.810 | 1526.76 |
-| Contextual Hybrid RRF (BM25 + SVD) | 0.660 | 0.920 | 0.757 | 0.799 | 9.33 |
-| Contextual ColBERT Subword MaxSim | 0.160 | 0.380 | 0.235 | 0.268 | 25.87 |
+| **Neural ColBERT MaxSim (BGE Tokens)** | **0.800** | **0.960** | **0.893** | **0.910** | 53.43 |
+| Contextual BGE + MS-MARCO Fusion | 0.760 | **0.960** | 0.868 | 0.886 | 2220.63 |
+| Contextual HyDE + MS-MARCO Fusion | 0.760 | **0.960** | 0.868 | 0.886 | 1409.89 |
+| Contextual BM25 | 0.700 | **0.960** | 0.828 | 0.863 | **6.36** |
+| Contextual Hybrid RRF (BM25 + SVD) | 0.600 | 0.920 | 0.751 | 0.790 | 6.75 |
 
 ## Quickstart
 
@@ -99,7 +100,7 @@ mypy src
 pytest -v
 
 # Run public BeIR/SciFact academic benchmark + 7-arm structural ablation
-python run.py scifact --corpus-limit 300 --query-limit 25
+python run.py scifact --corpus-limit 350 --query-limit 25
 ragbench eval --out BENCHMARK.md
 
 # Query interactively via CLI
