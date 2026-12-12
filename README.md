@@ -1,6 +1,8 @@
-# RAG Bench — Eval-Driven Hybrid RAG, MMR Reranking & Faithfulness Engine
+# RAG Bench — Neural ColBERT, Contextual HyDE & Faithfulness Engine
 
-A production-oriented Retrieval-Augmented Generation (RAG) and evaluation system built from first principles without opaque wrapper abstractions. Designed to benchmark chunking strategies, hybrid lexical+dense retrieval, maximal marginal relevance (MMR) reranking, semantic caching, and claim-level hallucination detection.
+![Live Contextual RAG SSE Stream, Faithfulness Meter & Citations](docs/console_rag.png)
+
+A production-oriented Retrieval-Augmented Generation (RAG) and evaluation system built from first principles without opaque wrapper abstractions. Features **Token-Level Neural ColBERT `MaxSim`**, **Anthropic-style Contextual Retrieval + HyDE**, **Public `BeIR/scifact` Benchmarking**, **Local `SmolLM2-135M` + CrossEncoder NLI Claim Judge**, **OpenCV Multimodal Upload**, **`pgvector` HNSW + `RedisSemanticCache`**, **Automatic PII Scrubbing + Bearer Auth + Rate Limiter + Prometheus `/metrics`** ([`security_metrics.py`](src/rag_bench/security_metrics.py)).
 
 ## Architecture
 

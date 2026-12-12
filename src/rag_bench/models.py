@@ -136,6 +136,9 @@ class RagSettings(BaseSettings):
     cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     redis_url: str | None = None
     pgvector_dsn: str | None = None
+    api_key: str | None = None
+    rate_limit_rpm: int = 240
+    redact_pii_enabled: bool = True
 
 
 @lru_cache(maxsize=1)

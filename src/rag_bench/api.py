@@ -30,6 +30,7 @@ from rag_bench.models import (
 )
 from rag_bench.multimodal import ingest_image_document
 from rag_bench.retrieval import Embedder, HybridRagIndex
+from rag_bench.security_metrics import RagPrometheusRegistry, RagSecurityMiddleware, redact_pii
 from rag_bench.store import RagSqliteStore
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
@@ -105,8 +106,15 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="RAG Bench Gateway",
-        version="0.2.0",
-        description="Neural Hybrid RAG + GraphRAG + ColBERT + CRAG + Multimodal + Semantic Cache.",
+        version="0.3.0",
+        description="Neural Hybrid RAG + GraphRAG + ColBERT + CRAG + Prometheus + PII Guard.",
+    )
+    metrics_reg = RagPrometheusRegistry()
+    app.add_middleware(
+        RagSecurityMiddleware,
+        registry=metrics_reg,
+        api_key=cfg.api_key,
+        rate_limit_rpm=cfg.rate_limit_rpm,
     )
     app.add_middleware(
         CORSMiddleware,
@@ -134,8 +142,13 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     @app.post("/api/query", response_model=QueryResponse)
     async def query_endpoint(req: RagQueryRequest) -> QueryResponse:
         active_pipeline: GroundedRagPipeline = state["pipeline"]
+        clean_q = req.query
+        if cfg.redact_pii_enabled:
+            clean_q, pii_hits = redact_pii(req.query)
+            if pii_hits:
+                metrics_reg.pii_redactions_total += len(pii_hits)
         resp = await active_pipeline.answer(
-            query=req.query,
+            query=clean_q,
             strategy=req.strategy,
             top_k=req.top_k,
             use_cache=req.use_cache,
@@ -148,10 +161,15 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     @app.post("/api/query/stream")
     async def query_stream_endpoint(req: RagQueryRequest) -> EventSourceResponse:
         active_pipeline: GroundedRagPipeline = state["pipeline"]
+        clean_q = req.query
+        if cfg.redact_pii_enabled:
+            clean_q, pii_hits = redact_pii(req.query)
+            if pii_hits:
+                metrics_reg.pii_redactions_total += len(pii_hits)
 
         async def _events() -> Any:
             async for evt in active_pipeline.stream_answer(
-                query=req.query,
+                query=clean_q,
                 strategy=req.strategy,
                 top_k=req.top_k,
                 use_cache=req.use_cache,

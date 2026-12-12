@@ -1,0 +1,138 @@
+"""PII redaction guardrail, Bearer Auth, Rate Limiting, and Prometheus /metrics for RAG Bench."""
+
+from __future__ import annotations
+
+import hmac
+import re
+import threading
+import time
+from collections import defaultdict, deque
+
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    (
+        "API_SECRET",
+        re.compile(
+            r"\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
+        ),
+    ),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
+    ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("PHONE", re.compile(r"(?<!\d)(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b")),
+)
+
+
+def redact_pii(text: str) -> tuple[str, list[str]]:
+    """Mask emails, API tokens, JWTs, SSNs, and phones before external LLM inference."""
+    found: list[str] = []
+    cleaned = text
+    for label, pattern in _PII_PATTERNS:
+        if pattern.search(cleaned):
+            found.append(label)
+            cleaned = pattern.sub(f"[REDACTED_{label}]", cleaned)
+    return cleaned, found
+
+
+class RagPrometheusRegistry:
+    """Thread-safe Prometheus telemetry counters for rag-bench."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.requests: dict[tuple[str, str, int], int] = defaultdict(int)
+        self.duration_sum = 0.0
+        self.duration_count = 0
+        self.pii_redactions_total = 0
+        self.auth_rejections = 0
+        self.rate_limited = 0
+
+    def observe(self, method: str, path: str, status: int, sec: float) -> None:
+        with self._lock:
+            self.requests[(method, path, status)] += 1
+            self.duration_sum += sec
+            self.duration_count += 1
+
+    def render(self) -> str:
+        lines = [
+            "# HELP http_requests_total Total HTTP requests handled by rag-bench",
+            "# TYPE http_requests_total counter",
+        ]
+        with self._lock:
+            for (method, path, status), cnt in sorted(self.requests.items()):
+                lines.append(
+                    f'http_requests_total{{service="rag-bench",method="{method}",'
+                    f'path="{path}",status="{status}"}} {cnt}'
+                )
+            lines.extend(
+                [
+                    'http_request_duration_seconds_sum{service="rag-bench"} '
+                    f"{self.duration_sum:.6f}",
+                    'http_request_duration_seconds_count{service="rag-bench"} '
+                    f"{self.duration_count}",
+                    f'pii_redactions_total{{service="rag-bench"}} {self.pii_redactions_total}',
+                    f'security_auth_rejections_total{{service="rag-bench"}} {self.auth_rejections}',
+                    f'security_rate_limited_total{{service="rag-bench"}} {self.rate_limited}',
+                ]
+            )
+        return "\n".join(lines) + "\n"
+
+
+class RagSecurityMiddleware(BaseHTTPMiddleware):
+    """Bearer Auth, sliding-window RPM rate limiter, and Prometheus /metrics endpoint."""
+
+    def __init__(
+        self,
+        app: object,
+        registry: RagPrometheusRegistry,
+        api_key: str | None = None,
+        rate_limit_rpm: int = 240,
+    ) -> None:
+        super().__init__(app)  # type: ignore[arg-type]
+        self.registry = registry
+        self.api_key = api_key
+        self.rate_limit_rpm = rate_limit_rpm
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        path = request.url.path
+        if path == "/metrics":
+            return PlainTextResponse(self.registry.render(), media_type="text/plain; version=0.0.4")
+
+        remaining = self.rate_limit_rpm
+        if request.method != "OPTIONS" and path.startswith("/api/"):
+            if self.api_key:
+                auth = request.headers.get("authorization", "")
+                tok = (
+                    auth[7:].strip()
+                    if auth.lower().startswith("bearer ")
+                    else request.headers.get("x-api-key", "").strip()
+                )
+                if not hmac.compare_digest(tok, self.api_key):
+                    self.registry.auth_rejections += 1
+                    return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
+            key = request.client.host if request.client else "local"
+            now = time.monotonic()
+            with self._lock:
+                q = self._hits[key]
+                while q and now - q[0] >= 60.0:
+                    q.popleft()
+                if len(q) >= self.rate_limit_rpm:
+                    self.registry.rate_limited += 1
+                    return JSONResponse(
+                        status_code=429,
+                        headers={"Retry-After": "60", "X-RateLimit-Remaining": "0"},
+                        content={"detail": "Rate limit exceeded"},
+                    )
+                q.append(now)
+                remaining = max(0, self.rate_limit_rpm - len(q))
+
+        t0 = time.perf_counter()
+        resp = await call_next(request)
+        self.registry.observe(request.method, path, resp.status_code, time.perf_counter() - t0)
+        resp.headers["X-RateLimit-Remaining"] = str(remaining)
+        return resp

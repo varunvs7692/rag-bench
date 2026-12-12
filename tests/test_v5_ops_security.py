@@ -1,0 +1,49 @@
+"""Tests for RAG Prometheus /metrics, Bearer Auth, Rate Limiter, and PII Redaction."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from rag_bench.api import create_app
+from rag_bench.models import RagSettings
+from rag_bench.security_metrics import redact_pii
+
+
+def test_rag_pii_auth_rate_limit_and_metrics(tmp_path: Path) -> None:
+    masked, labels = redact_pii("Contact bob@corp.io phone 415-555-1212 key ghp_0123456789abcdef01")
+    assert "[REDACTED_EMAIL]" in masked
+    assert "[REDACTED_PHONE]" in masked
+    assert "[REDACTED_API_SECRET]" in masked
+    assert set(labels) >= {"EMAIL", "PHONE", "API_SECRET"}
+
+    app = create_app(
+        RagSettings(
+            db_path=str(tmp_path / "rag.db"),
+            api_key="rag-secret",
+            rate_limit_rpm=2,
+        )
+    )
+    client = TestClient(app)
+
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/cache/stats").status_code == 401
+
+    h = {"Authorization": "Bearer rag-secret"}
+    r1 = client.post(
+        "/api/query",
+        headers=h,
+        json={
+            "query": "email alice@corp.io about Kafka CooperativeStickyAssignor",
+            "use_cache": False,
+        },
+    )
+    assert r1.status_code == 200
+    assert client.get("/api/cache/stats", headers=h).status_code == 200
+    assert client.get("/api/cache/stats", headers=h).status_code == 429
+
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert 'pii_redactions_total{service="rag-bench"} 1' in metrics.text
+    assert "security_rate_limited_total" in metrics.text
