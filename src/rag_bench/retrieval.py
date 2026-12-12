@@ -299,12 +299,13 @@ class HybridRagIndex:
             ]
 
         if strategy == RetrievalStrategy.NEURAL_COLBERT_MAXSIM:
-            from rag_bench.neural_models import NeuralColBERTEncoder
+            from rag_bench.neural_models import HuggingFaceBiEncoder, NeuralColBERTEncoder
 
             if self._neural_colbert is None:
-                nc = NeuralColBERTEncoder()
-                nc.index_chunks([ch.text for ch in self.chunks])
-                self._neural_colbert = nc
+                shared_bi = (
+                    self.embedder if isinstance(self.embedder, HuggingFaceBiEncoder) else None
+                )
+                self._neural_colbert = NeuralColBERTEncoder(bi_encoder=shared_bi)
             nc_enc = self._neural_colbert
             assert isinstance(nc_enc, NeuralColBERTEncoder)
 
@@ -316,7 +317,7 @@ class HybridRagIndex:
             pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
                 : max(top_k * 4, 40)
             ]
-            maxsim_map = nc_enc.score_candidates(query, pool)
+            maxsim_map = nc_enc.score_candidates(query, pool, [ch.text for ch in self.chunks])
             max_ms = max(list(maxsim_map.values()) + [1e-6])
             max_bm25 = max([bm25[i] for i in pool] + [1e-6])
             scored_nc = sorted(

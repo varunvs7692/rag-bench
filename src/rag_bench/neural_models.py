@@ -126,14 +126,20 @@ class NeuralColBERTEncoder:
         model_name: str = "BAAI/bge-small-en-v1.5",
         max_length: int = 128,
         batch_size: int = 16,
+        bi_encoder: HuggingFaceBiEncoder | None = None,
     ) -> None:
         self.model_name = model_name
         self.max_length = max_length
         self.batch_size = batch_size
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-        self.model = AutoModel.from_pretrained(model_name)
-        self.model.eval()
+        if bi_encoder is not None:
+            self.tokenizer = bi_encoder.tokenizer
+            self.model = bi_encoder.model
+        else:
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+            self.model = AutoModel.from_pretrained(model_name)
+            self.model.eval()
         self._doc_token_embs: list[np.ndarray] = []
+        self._doc_cache: dict[int, np.ndarray] = {}
 
     @torch.inference_mode()
     def _encode_tokens(self, texts: list[str]) -> list[np.ndarray]:
@@ -159,15 +165,32 @@ class NeuralColBERTEncoder:
     def index_chunks(self, texts: list[str]) -> None:
         """Precompute L2-normalized contextual token matrices for every chunk."""
         self._doc_token_embs = self._encode_tokens(texts)
+        for idx, mat in enumerate(self._doc_token_embs):
+            self._doc_cache[idx] = mat
 
-    def score_candidates(self, query: str, candidate_indices: list[int]) -> dict[int, float]:
-        """Compute exact ColBERT SumMaxSim(Q, D) over selected candidate indices."""
+    def score_candidates(
+        self,
+        query: str,
+        candidate_indices: list[int],
+        texts: list[str] | None = None,
+    ) -> dict[int, float]:
+        """Compute exact ColBERT SumMaxSim(Q, D), lazily caching unseen candidates if needed."""
+        missing = [
+            idx
+            for idx in candidate_indices
+            if idx not in self._doc_cache and idx >= len(self._doc_token_embs)
+        ]
+        if missing and texts is not None:
+            encoded = self._encode_tokens([texts[idx] for idx in missing])
+            for idx, mat in zip(missing, encoded, strict=True):
+                self._doc_cache[idx] = mat
+
         q_mat = self._encode_tokens(
             [f"Represent this sentence for searching relevant passages: {query}"]
         )[0]
         scores: dict[int, float] = {}
         for idx in candidate_indices:
-            d_mat = self._doc_token_embs[idx]
+            d_mat = self._doc_cache[idx] if idx in self._doc_cache else self._doc_token_embs[idx]
             sim_mat = q_mat @ d_mat.T  # (|Q|, |D|)
             scores[idx] = float(sim_mat.max(axis=1).sum())
         return scores

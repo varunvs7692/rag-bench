@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from rag_bench.api import create_app
@@ -16,6 +17,7 @@ from rag_bench.neural_models import HuggingFaceBiEncoder
 from rag_bench.retrieval import HybridRagIndex
 
 
+@pytest.mark.slow
 def test_contextual_hyde_and_local_smollm_generation_with_semantic_judge() -> None:
     docs = get_sample_corpus()[:6]
     chunks = build_contextual_chunks(docs, strategy=ChunkingStrategy.MARKDOWN)
@@ -65,6 +67,7 @@ def test_rag_sse_stream_endpoint_works(tmp_path: Path) -> None:
         assert "complete" in body
 
 
+@pytest.mark.slow
 def test_beir_scifact_real_dataset_eval() -> None:
     docs, queries = load_beir_scifact(corpus_limit=120, query_limit=8)
     assert len(docs) == 120

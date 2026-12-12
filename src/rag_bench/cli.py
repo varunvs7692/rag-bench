@@ -66,7 +66,9 @@ def eval_cmd(
 @app.command("scifact")
 def scifact_cmd(
     corpus_limit: Annotated[int, typer.Option(help="SciFact docs (0 = full 5183 corpus).")] = 350,
-    query_limit: Annotated[int, typer.Option(help="SciFact test queries to evaluate.")] = 30,
+    query_limit: Annotated[
+        int, typer.Option(help="SciFact test queries (0 = all test queries).")
+    ] = 30,
 ) -> None:
     """Evaluate Contextual BM25, RRF, ColBERT MaxSim, and BGE+CrossEncoder on BeIR/SciFact."""
     from rag_bench.beir_scifact import run_scifact_benchmark

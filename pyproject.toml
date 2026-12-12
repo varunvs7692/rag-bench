@@ -52,6 +52,7 @@ rag_bench = ["static/*.html"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 pythonpath = ["src"]
+markers = ["slow: tests requiring HuggingFace downloads or external network datasets"]
 
 [tool.ruff]
 line-length = 100

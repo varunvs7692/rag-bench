@@ -37,6 +37,7 @@ async def test_multimodal_opencv_layout_and_ingestion(tmp_path: Path) -> None:
     assert "pgvector HNSW" in doc.content
 
 
+@pytest.mark.slow
 def test_real_bge_biencoder_and_ms_marco_cross_encoder() -> None:
     chunks = [
         Chunk(

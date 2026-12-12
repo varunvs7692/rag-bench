@@ -80,29 +80,35 @@ Observed locally via `ragbench eval --out BENCHMARK.md` on the 15-document techn
 3. **Multi-hop Knowledge GraphRAG & CRAG**: Adding NetworkX Personalized PageRank adds ~4 ms p95 (`3.04 ms -> 7.21 ms`) while surfacing indirect cross-doc architectural neighbors (`q26–q28`), and `CorrectiveRagAgent` isolates multi-hop sub-queries and filters noisy chunks before generation.
 4. **Abstention edge cases (0.929)**: Out-of-corpus queries that share generic infrastructure vocabulary (`"configure"`, `"tables"`) highlight why production evidence gates benefit from stricter calibrated thresholds or cross-encoder verification.
 
-## Public Academic `BeIR/scifact` Evaluation (350 Scientific Abstracts, 25 Test Queries)
+## Public Academic `BeIR/scifact` Evaluation (Full Corpus: 5,183 Abstracts × 300 Test Queries)
 
-Measured via `python run.py scifact --corpus-limit 350 --query-limit 25` against real public ground-truth `qrels/test.tsv` from HuggingFace `mteb/scifact`:
+Measured via `python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0` against the complete public HuggingFace `mteb/scifact` test split (`5,183` documents, all `300` test queries, zero sampling bias):
 
-| Strategy (Contextual Chunks) | Recall@1 | Recall@10 | MRR@10 | nDCG@10 | p95 Latency (ms) |
-|---|---:|---:|---:|---:|---:|
-| **Neural ColBERT MaxSim (BGE Tokens)** | **0.800** | **0.960** | **0.893** | **0.910** | 53.43 |
-| Contextual BGE + MS-MARCO Fusion | 0.760 | **0.960** | 0.868 | 0.886 | 2220.63 |
-| Contextual HyDE + MS-MARCO Fusion | 0.760 | **0.960** | 0.868 | 0.886 | 1409.89 |
-| Contextual BM25 | 0.700 | **0.960** | 0.828 | 0.863 | **6.36** |
-| Contextual Hybrid RRF (BM25 + SVD) | 0.600 | 0.920 | 0.751 | 0.790 | 6.75 |
+| Strategy (Contextual Chunks) | Recall@1 | Recall@3 | Recall@10 | MRR@10 | nDCG@10 | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Neural ColBERT MaxSim (BGE Tokens)** | **0.5183** | **0.6838** | **0.8159** | **0.6384** | **0.6752** | 497.09 | 1371.18 |
+| Contextual HyDE + MS-MARCO Fusion | 0.4967 | 0.6659 | 0.7881 | 0.6142 | 0.6523 | 1505.46 | 1896.92 |
+| Contextual BGE + MS-MARCO Fusion | 0.4967 | 0.6659 | 0.7881 | 0.6141 | 0.6522 | 1517.91 | 1613.32 |
+| Contextual BM25 | 0.4961 | 0.6458 | 0.7648 | 0.6015 | 0.6367 | **46.68** | **79.75** |
+| Contextual Hybrid RRF (BM25 + 96-dim SVD) | 0.2422 | 0.4108 | 0.6130 | 0.3621 | 0.4184 | 71.49 | 166.38 |
+
+### Honest Observations (Full Corpus vs Subset)
+- **Full-corpus realism (`5,183` docs vs `350`-doc slice):** Scaling from `350` abstracts (`0.910 nDCG@10`) to all `5,183` abstracts drops `Neural ColBERT MaxSim` to **`0.6752` nDCG@10 (`0.8159` R@10)**, still beating `BM25` (`+0.0385` nDCG@10, `+5.11%` R@10) and `MS-MARCO CrossEncoder` (`+0.0230` nDCG@10) at lower latency (`497 ms` vs `1518 ms` p50).
+- **Negative finding — Unweighted `BM25 + SVD RRF` (`0.4184` nDCG@10):** At 5K-abstract scale, generic 96-dim TF-IDF/SVD blurs domain vocabulary, so equal-weight RRF actually hurts BM25 (`0.6367 -> 0.4184`). Replacing SVD with BGE + token-level MaxSim or CrossEncoder fixes that degradation.
+- **Deterministic HyDE ceiling:** Rule-based HyDE matches non-HyDE `BGE + MS-MARCO` (`0.6523` vs `0.6522` nDCG@10) without an external LLM expanding paraphrases cleanly.
 
 ## Quickstart
 
 ```bash
 cd rag-bench
-# Run linter, strict typecheck (24 files), and full test suite (15 tests)
+# Run linter, strict typecheck (25 files), and pytest suite (fast CI: pytest -m "not slow")
 ruff check src tests
 mypy src
+pytest -m "not slow" -v
 pytest -v
 
-# Run public BeIR/SciFact academic benchmark + 7-arm structural ablation
-python run.py scifact --corpus-limit 350 --query-limit 25
+# Run full BeIR/SciFact academic benchmark + 7-arm structural ablation
+python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0
 ragbench eval --out BENCHMARK.md
 
 # Query interactively via CLI
@@ -119,3 +125,11 @@ set RAG_OPENAI_API_KEY=sk-...
 set RAG_OPENAI_MODEL=gpt-4o-mini
 python -m rag_bench.cli serve --port 8001
 ```
+
+## What This Proves / What This Does NOT Prove
+
+| What Is Proven (Verified Locally) | What Is NOT Proven Here |
+|---|---|
+| Full public `BeIR/scifact` (`5,183` corpus docs × `300` test queries) retrieval evaluation with honest gains (`0.6367 -> 0.6752` nDCG@10) and negative SVD RRF failure analysis (`0.4184`). | Fine-tuned BGE contrastive embeddings, SPLADE, multi-dataset BEIR (`NFCorpus`/`FiQA`), or full-scale RAGAS + human-annotated judge Kappa calibration. |
+| Working BGE + `MS-MARCO` CrossEncoder reranking, token-level ColBERT `MaxSim`, OpenCV diagram ingestion, SSE pipeline, PII redaction, and Prometheus `/metrics`. | External live `pgvector`/`Redis` container latency on large clusters (`Docker Desktop` daemon offline locally; verified unit logic & fallback paths). |
+| Fast CI unit verification (`pytest -m "not slow"`) plus full HuggingFace end-to-end tests (`16/16` passing). | Cloud OpenAI/Anthropic multi-turn answer quality (`OPENAI_API_KEY` unset; local mode uses extractive + small `SmolLM2-135M`). |

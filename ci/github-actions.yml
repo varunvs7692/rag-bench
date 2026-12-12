@@ -22,7 +22,7 @@ jobs:
         run: |
           ruff check src tests
           mypy src
-      - name: Run tests
-        run: pytest -q --cov=rag_bench --cov-report=term-missing
+      - name: Run fast CI tests
+        run: pytest -m "not slow" -q --cov=rag_bench --cov-report=term-missing
       - name: Run 5-arm RAG benchmark
         run: ragbench eval

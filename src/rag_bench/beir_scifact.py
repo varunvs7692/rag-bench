@@ -84,7 +84,10 @@ def load_beir_scifact(
 
     eval_queries: list[EvalQuery] = []
     required_gold_ids: set[str] = set()
-    for qid, text in list(queries_map.items())[:query_limit]:
+    query_items = list(queries_map.items())
+    if query_limit > 0:
+        query_items = query_items[:query_limit]
+    for qid, text in query_items:
         rel = qrels[qid]
         required_gold_ids.update(rel)
         eval_queries.append(
