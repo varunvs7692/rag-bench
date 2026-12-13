@@ -1,5 +1,7 @@
 # RAG Bench — Neural ColBERT, Contextual HyDE & Faithfulness Engine
 
+[![CI](https://github.com/varunvs7692/rag-bench/actions/workflows/ci.yml/badge.svg)](https://github.com/varunvs7692/rag-bench/actions/workflows/ci.yml)
+
 ![Live Contextual RAG SSE Stream, Faithfulness Meter & Citations](docs/console_rag.png)
 
 A production-oriented Retrieval-Augmented Generation (RAG) and evaluation system built from first principles without opaque wrapper abstractions. Features **Token-Level Neural ColBERT `MaxSim`**, **Contextual Retrieval + Deterministic HyDE**, **Public `BeIR/scifact` Benchmarking**, **Local `SmolLM2-135M` + MS-MARCO CrossEncoder Groundedness Scorer**, **OpenCV Multimodal Upload**, **`pgvector` HNSW + `RedisSemanticCache`**, **Automatic PII Scrubbing + Bearer Auth + Rate Limiter + Prometheus `/metrics`** ([`security_metrics.py`](src/rag_bench/security_metrics.py)).

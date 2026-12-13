@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -123,7 +124,7 @@ def _build_cache(embedder: Embedder, cfg: RagSettings) -> SemanticCache:
 def create_app(settings: RagSettings | None = None) -> FastAPI:
     """Create configured FastAPI app with pre-indexed Markdown knowledge corpus."""
     cfg = settings or get_settings()
-    ingest_root = Path(cfg.allowed_ingest_root or ".").resolve()
+    ingest_root = Path(cfg.allowed_ingest_root or os.getenv("RAG_INGEST_ROOT") or ".").resolve()
     store = RagSqliteStore(Path(cfg.db_path))
     docs = get_sample_corpus()
     chunks = chunk_documents(docs, strategy=ChunkingStrategy.MARKDOWN)
@@ -248,7 +249,12 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     async def upload_multimodal(file: UploadFile) -> dict[str, Any]:
         import tempfile
 
-        suffix = Path(file.filename or "upload.txt").suffix.lower()
+        raw_name = file.filename or "upload.txt"
+        if ".." in raw_name or "/" in raw_name or "\\" in raw_name:
+            raise HTTPException(
+                status_code=403, detail="Upload filename contains invalid path traversal."
+            )
+        suffix = Path(raw_name).suffix.lower()
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp.write(await file.read())
             tmp_path = Path(tmp.name)

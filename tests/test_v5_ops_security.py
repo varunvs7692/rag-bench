@@ -55,6 +55,13 @@ def test_rag_pii_auth_rate_limit_and_metrics(tmp_path: Path) -> None:
 
     fresh_app = create_app(RagSettings(db_path=str(tmp_path / "rag2.db")))
     fresh_client = TestClient(fresh_app)
+    assert (
+        fresh_client.post(
+            "/api/ingest/upload",
+            files={"file": ("../../etc/passwd", b"bad", "text/plain")},
+        ).status_code
+        == 403
+    )
     a = fresh_client.post(
         "/api/query",
         json={"query": "How to index a skewed Postgres jobs table?", "strategy": "bm25"},
