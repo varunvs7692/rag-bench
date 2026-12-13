@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
+from rag_bench.beir_multi import load_rag_research_summary, run_multi_beir_benchmark
 from rag_bench.beir_scifact import run_scifact_benchmark
 from rag_bench.cache import SemanticCache
 from rag_bench.chunking import chunk_documents
@@ -21,6 +22,7 @@ from rag_bench.crag import CorrectiveRagAgent, CRAGTrace
 from rag_bench.evals import render_rag_benchmark_markdown, run_rag_benchmark
 from rag_bench.generator import GroundedRagPipeline
 from rag_bench.ingest import ingest_path
+from rag_bench.judge import evaluate_judge_calibration
 from rag_bench.models import (
     ChunkingStrategy,
     QueryResponse,
@@ -230,17 +232,17 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     async def ingest_endpoint(req: IngestRequest) -> dict[str, Any]:
         safe_target = _confine_ingest_path(req.path, ingest_root)
         new_docs = ingest_path(safe_target)
-        merged_docs = [*state["docs"], *new_docs]
-        new_chunks = chunk_documents(merged_docs, strategy=req.chunking)
-        store.save_corpus(new_docs, new_chunks)
-        new_index = HybridRagIndex(new_chunks, embedder=_build_embedder(cfg))
-        state["docs"] = merged_docs
-        state["chunks"] = new_chunks
-        state["index"] = new_index
-        state["pipeline"] = GroundedRagPipeline(
-            index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
-        )
-        return {"ingested_docs": len(new_docs), "total_chunks": len(new_chunks)}
+        fresh_chunks = chunk_documents(new_docs, strategy=req.chunking)
+        active_index: HybridRagIndex = state["index"]
+        added = active_index.add_documents(fresh_chunks)
+        store.save_corpus(new_docs, fresh_chunks)
+        state["docs"] = [*state["docs"], *new_docs]
+        state["chunks"] = active_index.chunks
+        return {
+            "ingested_docs": len(new_docs),
+            "incremental_chunks_added": added,
+            "total_chunks": len(active_index.chunks),
+        }
 
     @app.post("/api/ingest/upload")
     async def upload_multimodal(file: UploadFile) -> dict[str, Any]:
@@ -302,6 +304,27 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
             corpus_limit=corpus_limit,
             query_limit=query_limit,
             use_neural_rerank=True,
+        )
+        return {"arms": [asdict(a) for a in arms]}
+
+    @app.get("/api/research/summary")
+    async def rag_research_summary() -> dict[str, Any]:
+        cached = dict(load_rag_research_summary())
+        if "judge_calibration" not in cached:
+            cached["judge_calibration"] = [
+                evaluate_judge_calibration("lexical").model_dump(mode="json")
+            ]
+        active_index: HybridRagIndex = state["index"]
+        cached["indexed_chunks"] = len(active_index.chunks)
+        return cached
+
+    @app.post("/api/research/beir-multi")
+    async def beir_multi_endpoint(corpus_limit: int = 300, query_limit: int = 25) -> dict[str, Any]:
+        arms = run_multi_beir_benchmark(
+            datasets=("scifact", "nfcorpus"),
+            corpus_limit=corpus_limit,
+            query_limit=query_limit,
+            use_neural=False,
         )
         return {"arms": [asdict(a) for a in arms]}
 

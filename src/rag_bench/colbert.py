@@ -14,7 +14,7 @@ class ColBERTMaxSimScorer:
     """Computes token-level multi-vector late-interaction MaxSim(Q, D) scores."""
 
     def __init__(self, chunks: list[Chunk], dim: int = 64) -> None:
-        self.chunks = chunks
+        self.chunks = list(chunks)
         self.dim = dim
         self._char_vec = TfidfVectorizer(
             analyzer="char_wb", ngram_range=(3, 5), max_features=4096
@@ -62,6 +62,22 @@ class ColBERTMaxSimScorer:
             self._svd = TruncatedSVD(n_components=k, random_state=42)
             self._svd.fit(mat)
         self._doc_token_mats = [self._encode_tokens(toks) for toks in chunk_tokens]
+
+    def add_chunks(self, new_chunks: list[Chunk]) -> int:
+        """Incrementally append new chunk token matrices without full SVD rebuild."""
+        if not new_chunks:
+            return 0
+        existing_ids = {c.chunk_id for c in self.chunks}
+        added: list[Chunk] = []
+        for ch in new_chunks:
+            if ch.chunk_id in existing_ids:
+                continue
+            existing_ids.add(ch.chunk_id)
+            toks = tokenize(f"{ch.title} {ch.heading_path} {ch.text}")[:96]
+            self.chunks.append(ch)
+            self._doc_token_mats.append(self._encode_tokens(toks))
+            added.append(ch)
+        return len(added)
 
     def score_all(self, query: str) -> list[float]:
         """Score every chunk via mean MaxSim across query token vectors."""

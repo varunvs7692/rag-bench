@@ -17,10 +17,16 @@ class HuggingFaceBiEncoder:
         model_name: str = "BAAI/bge-small-en-v1.5",
         query_prefix: str = "Represent this sentence for searching relevant passages: ",
         batch_size: int = 16,
+        use_query_prefix: bool | None = None,
     ) -> None:
         self.model_name = model_name
         self.query_prefix = query_prefix
         self.batch_size = batch_size
+        self.use_query_prefix = (
+            ("bge" in model_name.lower())
+            if use_query_prefix is None
+            else use_query_prefix
+        )
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModel.from_pretrained(model_name)
         self.model.eval()
@@ -50,9 +56,13 @@ class HuggingFaceBiEncoder:
         """Encode corpus passages into L2-normalized dense embeddings."""
         return self._encode(texts)
 
+    def transform_incremental(self, texts: list[str]) -> np.ndarray:
+        """Encode new passages in O(delta) without re-encoding existing vectors."""
+        return self._encode(texts)
+
     def embed_query(self, query: str) -> np.ndarray:
         """Encode query with BGE retrieval instruction prefix."""
-        prefixed = f"{self.query_prefix}{query}" if "bge" in self.model_name.lower() else query
+        prefixed = f"{self.query_prefix}{query}" if self.use_query_prefix else query
         mat = self._encode([prefixed])
         return np.asarray(mat[0], dtype=np.float64)
 
@@ -194,3 +204,61 @@ class NeuralColBERTEncoder:
             sim_mat = q_mat @ d_mat.T  # (|Q|, |D|)
             scores[idx] = float(sim_mat.max(axis=1).sum())
         return scores
+
+
+class HuggingFaceNLIJudge:
+    """True 3-class NLI faithfulness judge (contradiction / entailment / neutral)."""
+
+    def __init__(
+        self,
+        model_name: str = "cross-encoder/nli-deberta-v3-xsmall",
+        batch_size: int = 16,
+    ) -> None:
+        self.model_name = model_name
+        self.batch_size = batch_size
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForSequenceClassification.from_pretrained(model_name)
+        self.model.eval()
+        self._label_idx = self._resolve_label_indices()
+
+    def _resolve_label_indices(self) -> dict[str, int]:
+        raw = getattr(self.model.config, "id2label", {}) or {}
+        mapping: dict[str, int] = {"contradiction": 0, "entailment": 1, "neutral": 2}
+        for k, v in raw.items():
+            idx = int(k)
+            lbl = str(v).lower()
+            if "entail" in lbl:
+                mapping["entailment"] = idx
+            elif "contra" in lbl:
+                mapping["contradiction"] = idx
+            elif "neut" in lbl:
+                mapping["neutral"] = idx
+        return mapping
+
+    @torch.inference_mode()
+    def score_entailment(self, pairs: list[tuple[str, str]]) -> list[dict[str, float]]:
+        """Return `{entailment, contradiction, neutral}` probs for `(premise, hypothesis)`."""
+        if not pairs:
+            return []
+        results: list[dict[str, float]] = []
+        for i in range(0, len(pairs), self.batch_size):
+            batch = pairs[i : i + self.batch_size]
+            encoded = self.tokenizer(
+                [p[0] for p in batch],
+                [p[1] for p in batch],
+                padding=True,
+                truncation=True,
+                max_length=256,
+                return_tensors="pt",
+            )
+            logits = self.model(**encoded).logits
+            probs = torch.softmax(logits, dim=-1).cpu().tolist()
+            for row in probs:
+                results.append(
+                    {
+                        "entailment": round(float(row[self._label_idx["entailment"]]), 4),
+                        "contradiction": round(float(row[self._label_idx["contradiction"]]), 4),
+                        "neutral": round(float(row[self._label_idx["neutral"]]), 4),
+                    }
+                )
+        return results

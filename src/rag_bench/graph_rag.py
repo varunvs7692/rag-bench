@@ -99,7 +99,7 @@ class KnowledgeGraphIndex:
     """Multi-hop entity-chunk graph supporting Personalized PageRank retrieval."""
 
     def __init__(self, chunks: list[Chunk]) -> None:
-        self.chunks = chunks
+        self.chunks = list(chunks)
         self.graph: nx.Graph = nx.Graph()
         self._chunk_entities: dict[str, set[str]] = {}
         self._build()
@@ -111,19 +111,33 @@ class KnowledgeGraphIndex:
             self.graph.add_edge(f"ent:{src}", f"ent:{dst}", relation=rel, weight=1.5)
 
         for ch in self.chunks:
-            c_node = f"chunk:{ch.chunk_id}"
-            self.graph.add_node(c_node, kind="chunk")
-            ents = extract_entities(f"{ch.title} {ch.heading_path}\n{ch.text}")
-            self._chunk_entities[ch.chunk_id] = ents
-            for ent in ents:
-                self.graph.add_edge(c_node, f"ent:{ent}", relation="MENTIONS", weight=1.0)
-            ent_list = sorted(ents)
-            for i, a in enumerate(ent_list):
-                for b in ent_list[i + 1 :]:
-                    if not self.graph.has_edge(f"ent:{a}", f"ent:{b}"):
-                        self.graph.add_edge(
-                            f"ent:{a}", f"ent:{b}", relation="CO_OCCURS", weight=0.6
-                        )
+            self._index_chunk(ch)
+
+    def _index_chunk(self, ch: Chunk) -> None:
+        c_node = f"chunk:{ch.chunk_id}"
+        self.graph.add_node(c_node, kind="chunk")
+        ents = extract_entities(f"{ch.title} {ch.heading_path}\n{ch.text}")
+        self._chunk_entities[ch.chunk_id] = ents
+        for ent in ents:
+            self.graph.add_edge(c_node, f"ent:{ent}", relation="MENTIONS", weight=1.0)
+        ent_list = sorted(ents)
+        for i, a in enumerate(ent_list):
+            for b in ent_list[i + 1 :]:
+                if not self.graph.has_edge(f"ent:{a}", f"ent:{b}"):
+                    self.graph.add_edge(
+                        f"ent:{a}", f"ent:{b}", relation="CO_OCCURS", weight=0.6
+                    )
+
+    def add_chunks(self, new_chunks: list[Chunk]) -> int:
+        """Incrementally add new chunk nodes and edges in O(delta)."""
+        added = 0
+        for ch in new_chunks:
+            if ch.chunk_id in self._chunk_entities:
+                continue
+            self.chunks.append(ch)
+            self._index_chunk(ch)
+            added += 1
+        return added
 
     def score_chunks(self, query: str) -> dict[str, float]:
         """Compute Personalized PageRank multi-hop proximity scores for every chunk."""

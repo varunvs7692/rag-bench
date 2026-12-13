@@ -64,15 +64,28 @@ class LocalSemanticEmbedder:
         norm = float(np.linalg.norm(vec))
         return vec / norm if norm > 0.0 else vec
 
+    def transform_incremental(self, texts: list[str]) -> np.ndarray:
+        """Encode new chunks using the already-fitted TF-IDF + SVD projection."""
+        if not texts:
+            return np.zeros((0, 1), dtype=np.float64)
+        if not hasattr(self._vectorizer, "vocabulary_"):
+            return self.fit_transform(texts)
+        corpus = [t if t.strip() else "empty" for t in texts]
+        tfidf = self._vectorizer.transform(corpus)
+        mat = self._svd.transform(tfidf) if self._svd is not None else tfidf.toarray()
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        norms = np.where(norms == 0.0, 1.0, norms)
+        return np.asarray(mat / norms, dtype=np.float64)
+
 
 class HybridRagIndex:
     """Indexes chunks for BM25, Dense, Hybrid RRF, GraphRAG PageRank, and MMR Reranking."""
 
     def __init__(self, chunks: list[Chunk], embedder: Embedder | None = None) -> None:
-        self.chunks = chunks
+        self.chunks = list(chunks)
         self.embedder = embedder or LocalSemanticEmbedder()
-        self.knowledge_graph = KnowledgeGraphIndex(chunks)
-        self.colbert_scorer = ColBERTMaxSimScorer(chunks)
+        self.knowledge_graph = KnowledgeGraphIndex(self.chunks)
+        self.colbert_scorer = ColBERTMaxSimScorer(self.chunks)
         self._cross_encoder: object | None = None
         self._neural_colbert: object | None = None
         self._tokens: list[list[str]] = []
@@ -96,6 +109,46 @@ class HybridRagIndex:
             texts.append(enriched)
         self._avgdl = sum(len(t) for t in self._tokens) / max(1, len(self._tokens))
         self._dense_matrix = self.embedder.fit_transform(texts)
+
+    def add_documents(self, new_chunks: list[Chunk]) -> int:
+        """Incrementally append new chunks (O(delta) BM25 + dense vector update, zero rebuild)."""
+        if not new_chunks:
+            return 0
+        existing_ids = {ch.chunk_id for ch in self.chunks}
+        fresh: list[Chunk] = []
+        texts: list[str] = []
+        for ch in new_chunks:
+            if ch.chunk_id in existing_ids:
+                continue
+            existing_ids.add(ch.chunk_id)
+            enriched = f"{ch.title} {ch.heading_path}\n{ch.text}"
+            toks = tokenize(enriched)
+            self._tokens.append(toks)
+            self._tfs.append(Counter(toks))
+            for t in set(toks):
+                self._df[t] += 1
+            texts.append(enriched)
+            fresh.append(ch)
+        if not fresh:
+            return 0
+
+        was_empty = len(self.chunks) == 0
+        self.chunks.extend(fresh)
+        self._avgdl = sum(len(t) for t in self._tokens) / max(1, len(self._tokens))
+
+        if was_empty:
+            self._dense_matrix = self.embedder.fit_transform(texts)
+        else:
+            inc_fn = getattr(self.embedder, "transform_incremental", None)
+            if callable(inc_fn):
+                new_mat = np.asarray(inc_fn(texts), dtype=np.float64)
+            else:
+                new_mat = np.vstack([self.embedder.embed_query(t) for t in texts])
+            self._dense_matrix = np.vstack([self._dense_matrix, new_mat])
+
+        self.knowledge_graph.add_chunks(fresh)
+        self.colbert_scorer.add_chunks(fresh)
+        return len(fresh)
 
     def _bm25_scores(
         self, query_tokens: list[str], k1: float = 1.5, b: float = 0.75

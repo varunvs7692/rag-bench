@@ -97,6 +97,16 @@ Measured via `python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0` 
 - **Negative finding — Unweighted `BM25 + SVD RRF` (`0.4184` nDCG@10):** At 5K-abstract scale, generic 96-dim TF-IDF/SVD blurs domain vocabulary, so equal-weight RRF actually hurts BM25 (`0.6367 -> 0.4184`). Replacing SVD with BGE + token-level MaxSim or CrossEncoder fixes that degradation.
 - **Deterministic HyDE ceiling:** Rule-based HyDE matches non-HyDE `BGE + MS-MARCO` (`0.6523` vs `0.6522` nDCG@10) without an external LLM expanding paraphrases cleanly.
 
+## Contrastive BGE Fine-Tuning, Multi-BEIR (`NFCorpus`) & NLI Calibration
+
+1. **BM25 Hard-Negative InfoNCE (`ragbench contrastive-train`)**: Mined `128` hardest lexical BM25 distractors strictly from `mteb/scifact` `qrels/train.tsv` (disjoint from `qrels/test.tsv`), tuning top transformer blocks (`3.70M / 33.36M = 11.08%` params, loss `1.457 -> 0.9898`, `165.45s` CPU). On **`80` held-out `test.tsv` queries × `1,000` docs**: `nDCG@10` rose **`0.7642 -> 0.7757` (`+0.0115`)**, `MRR@10` **`0.7375 -> 0.7537` (`+0.0162`)**, `Recall@1` **`0.6410 -> 0.6473`**.
+2. **Cross-Domain OOD Transfer (`ragbench beir-multi`, `50` queries each)**: Evaluating both `SciFact` (`600` docs) and unseen medical `NFCorpus` (`1,047` docs):
+   - **`scifact`**: Zero-Shot BGE `0.7878` &rarr; **Fine-Tuned BGE `0.8141` nDCG@10** (`33.85 ms` p50), BGE+MS-MARCO `0.8791` (`1635.2 ms`).
+   - **`nfcorpus` (Zero-Shot OOD)**: Contextual BM25 `0.3789`, BGE Zero-Shot `0.4644`, BGE+MS-MARCO `0.4222` (`1681.5 ms`), **Fine-Tuned BGE `0.4755` (`+0.0111` at `32.48 ms` — `51.8×` faster & `+0.0533` above CrossEncoder fusion)**.
+3. **Ground-Truth Judge Calibration (`ragbench judge-calibrate --nli`, 16 curated cases)**:
+   - `lexical`: `Acc=81.25%`, `F1=0.7692`, `kappa=0.625` | `msmarco`: `Acc=93.75%`, `F1=0.9412`, **`kappa=0.875`** | `nli_deberta` (`nli-deberta-v3-xsmall`): `Acc=75.0%`, **`Precision=100.0%`**, `Recall=50.0%`, `kappa=0.500`.
+4. **O(Δ) Incremental Indexing & CI Gate (`HybridRagIndex.add_documents`, `ragbench eval-gate`)**: Upserts BM25 statistics, Dense vectors, Knowledge Graph nodes, and ColBERT token matrices incrementally without rebuilding existing documents.
+
 ## Quickstart
 
 ```bash
@@ -130,6 +140,6 @@ python -m rag_bench.cli serve --port 8001
 
 | What Is Proven (Verified Locally) | What Is NOT Proven Here |
 |---|---|
-| Full public `BeIR/scifact` (`5,183` corpus docs × `300` test queries) retrieval evaluation with honest gains (`0.6367 -> 0.6752` nDCG@10) and negative SVD RRF failure analysis (`0.4184`). | Fine-tuned BGE contrastive embeddings, SPLADE, multi-dataset BEIR (`NFCorpus`/`FiQA`), or full-scale RAGAS + human-annotated judge Kappa calibration. |
+| Full public `BeIR/scifact` (`5,183` corpus docs × `300` test queries) retrieval evaluation + BM25 hard-negative BGE contrastive fine-tuning (`+0.0115` SciFact / `+0.0111` NFCorpus OOD) and 3-judge Cohen's $\kappa$ calibration (`msmarco` `0.875`, `nli_deberta` `0.500`). | Learned sparse SPLADE, multi-node Qdrant/Milvus clusters, or >1K-pair multi-GPU contrastive pretraining. |
 | Working BGE + `MS-MARCO` CrossEncoder reranking, token-level ColBERT `MaxSim`, OpenCV diagram ingestion, SSE pipeline, PII redaction, and Prometheus `/metrics`. | External live `pgvector`/`Redis` container latency on large clusters (`Docker Desktop` daemon offline locally; verified unit logic & fallback paths). |
 | Fast CI unit verification (`pytest -m "not slow"`) plus full HuggingFace end-to-end tests (`16/16` passing). | Cloud OpenAI/Anthropic multi-turn answer quality (`OPENAI_API_KEY` unset; local mode uses extractive + small `SmolLM2-135M`). |

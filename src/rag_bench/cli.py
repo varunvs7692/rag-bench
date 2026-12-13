@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -84,6 +86,119 @@ def scifact_cmd(
             f"R@1={arm.recall_at_1:.3f} R@10={arm.recall_at_10:.3f} "
             f"MRR@10={arm.mrr_at_10:.3f} NDCG@10={arm.ndcg_at_10:.3f} p95={arm.p95_latency_ms}ms"
         )
+
+
+@app.command("contrastive-train")
+def contrastive_train_cmd(
+    triples: Annotated[int, typer.Option(help="BM25 hard-negative train triples.")] = 128,
+    epochs: Annotated[int, typer.Option(help="InfoNCE epochs.")] = 2,
+    eval_corpus: Annotated[int, typer.Option(help="Held-out eval corpus size (0 = all).")] = 1000,
+    eval_queries: Annotated[int, typer.Option(help="Held-out eval queries (0 = all).")] = 80,
+    json_out: Annotated[bool, typer.Option("--json", help="Print JSON report.")] = False,
+) -> None:
+    """Fine-tune BGE-small via BM25 hard-negative InfoNCE & evaluate Before vs After."""
+    from rag_bench.beir_multi import save_rag_research_section
+    from rag_bench.contrastive_finetune import finetune_bge_contrastive
+
+    report = finetune_bge_contrastive(
+        max_train_triples=triples,
+        epochs=epochs,
+        eval_corpus_limit=eval_corpus,
+        eval_query_limit=eval_queries,
+    )
+    save_rag_research_section("contrastive", report.model_dump(mode="json"))
+    if json_out:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    console.print(
+        f"[cyan]Trained on {report.train_triples} BM25 hard-neg triples "
+        f"({report.train_sec}s)[/cyan] | "
+        f"Loss {report.initial_infonce_loss:.3f}->{report.final_infonce_loss:.3f} | "
+        f"Held-out nDCG@10: {report.before_ndcg_at_10:.4f} -> {report.after_ndcg_at_10:.4f} "
+        f"(delta={report.ndcg_delta:+.4f})"
+    )
+
+
+@app.command("beir-multi")
+def beir_multi_cmd(
+    corpus_limit: Annotated[int, typer.Option(help="Docs per dataset (0 = full).")] = 800,
+    query_limit: Annotated[int, typer.Option(help="Test queries per dataset (0 = full).")] = 50,
+    use_neural: Annotated[bool, typer.Option(help="Evaluate BGE neural arms.")] = True,
+    finetuned_dir: Annotated[
+        Path | None, typer.Option(help="Optional fine-tuned BGE directory.")
+    ] = None,
+    json_out: Annotated[bool, typer.Option("--json", help="Print JSON array.")] = False,
+) -> None:
+    """Benchmark SciFact + NFCorpus across lexical, dense zero-shot, & fine-tuned BGE."""
+    from rag_bench.beir_multi import run_multi_beir_benchmark, save_rag_research_section
+
+    default_ft = Path.home() / ".cache" / "rag-bench" / "bge-scifact-contrastive"
+    eff_ft = finetuned_dir or (default_ft if default_ft.exists() else None)
+    arms = run_multi_beir_benchmark(
+        datasets=("scifact", "nfcorpus"),
+        corpus_limit=corpus_limit,
+        query_limit=query_limit,
+        use_neural=use_neural,
+        finetuned_bge_dir=eff_ft,
+    )
+    payload = [asdict(a) for a in arms]
+    save_rag_research_section("beir_multi", payload)
+    if json_out:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    for arm in arms:
+        console.print(
+            f"[cyan]{arm.dataset:9s}[/cyan] {arm.arm_name:32s} "
+            f"R@1={arm.recall_at_1:.3f} R@10={arm.recall_at_10:.3f} "
+            f"MRR@10={arm.mrr_at_10:.3f} nDCG@10={arm.ndcg_at_10:.3f}"
+        )
+
+
+@app.command("judge-calibrate")
+def judge_calibrate_cmd(
+    include_nli: Annotated[
+        bool, typer.Option("--nli", help="Include NLI DeBERTa-v3 judge.")
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Print JSON report.")] = False,
+) -> None:
+    """Evaluate faithfulness judges (lexical, MS-MARCO, NLI DeBERTa) against human labels."""
+    from rag_bench.beir_multi import save_rag_research_section
+    from rag_bench.judge import evaluate_judge_calibration
+
+    backends = ["lexical", "msmarco"]
+    if include_nli:
+        backends.append("nli_deberta")
+    reports = [evaluate_judge_calibration(backend=b).model_dump(mode="json") for b in backends]
+    save_rag_research_section("judge_calibration", reports)
+    if json_out:
+        typer.echo(json.dumps(reports, indent=2))
+        return
+    for rep in reports:
+        console.print(
+            f"[cyan]{rep['backend']:12s}[/cyan] acc={rep['accuracy']:.3f} "
+            f"F1={rep['f1']:.3f} kappa={rep['cohen_kappa']:.3f}"
+        )
+
+
+@app.command("eval-gate")
+def eval_gate_cmd(
+    min_ndcg: Annotated[float, typer.Option(help="Minimum allowed best nDCG@10.")] = 0.50,
+    corpus_limit: Annotated[int, typer.Option(help="Docs per BeIR dataset.")] = 400,
+    query_limit: Annotated[int, typer.Option(help="Queries per BeIR dataset.")] = 25,
+) -> None:
+    """CI regression gate: fails with exit code 1 if best nDCG@10 drops below floor."""
+    from rag_bench.beir_multi import check_eval_regression_gate, run_multi_beir_benchmark
+
+    arms = run_multi_beir_benchmark(
+        datasets=("scifact", "nfcorpus"),
+        corpus_limit=corpus_limit,
+        query_limit=query_limit,
+        use_neural=False,
+    )
+    gate = check_eval_regression_gate(arms, min_ndcg=min_ndcg)
+    typer.echo(gate.model_dump_json(indent=2))
+    if not gate.passed:
+        raise typer.Exit(code=1)
 
 
 @app.command()
