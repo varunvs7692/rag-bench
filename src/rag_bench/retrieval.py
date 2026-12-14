@@ -460,3 +460,35 @@ class HybridRagIndex:
             dense_scores=dense,
             top_k=top_k,
         )
+
+    def retrieve_with_dense_vector(
+        self,
+        query: str,
+        q_vec: np.ndarray,
+        top_k: int = 10,
+        rerank: bool = False,
+    ) -> list[RetrievedChunk]:
+        """Retrieve using an external dense query vector (e.g. LLM HyDE) with optional rerank."""
+        if not self.chunks:
+            return []
+        q_tokens = tokenize(query)
+        bm25 = self._bm25_scores(q_tokens)
+        sims = self._dense_matrix @ q_vec
+        dense = [float(s) for s in sims]
+        if rerank:
+            return self._neural_cross_encoder_rerank(
+                query=query,
+                bm25=bm25,
+                dense=dense,
+                top_k=top_k,
+            )
+        order = sorted(range(len(self.chunks)), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
+        return [
+            RetrievedChunk(
+                chunk=self.chunks[i],
+                score=round(dense[i], 4),
+                bm25_score=round(bm25[i], 4),
+                dense_score=round(dense[i], 4),
+            )
+            for i in order[:top_k]
+        ]

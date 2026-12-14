@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import random
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import torch.nn.functional as F
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from transformers import AutoModel, AutoTokenizer
 
-from rag_bench.beir_multi import evaluate_index_on_queries, load_beir_dataset
+from rag_bench.beir_multi import (
+    MultiBeirArmSummary,
+    PairedBootstrapResult,
+    evaluate_index_on_queries,
+    evaluate_index_per_query_ndcg,
+    load_beir_dataset,
+    paired_bootstrap_test,
+)
 from rag_bench.contextual import build_contextual_chunks
 from rag_bench.models import Chunk, ChunkingStrategy, Document, EvalQuery, RetrievalStrategy
 from rag_bench.neural_models import HuggingFaceBiEncoder
@@ -34,6 +42,7 @@ class ContrastiveFinetuneReport(BaseModel):
 
     base_model: str
     output_dir: str
+    negative_mode: Literal["hard_bm25", "random_inbatch"] = "hard_bm25"
     train_triples: int
     epochs: int
     trainable_params: int
@@ -53,6 +62,33 @@ class ContrastiveFinetuneReport(BaseModel):
     after_ndcg_at_10: float
     ndcg_delta: float
     mrr_delta: float
+    bootstrap_ci_95_low: float = 0.0
+    bootstrap_ci_95_high: float = 0.0
+    bootstrap_p_value: float = 1.0
+    significant_p05: bool = False
+
+
+class ContrastiveAblationReport(BaseModel):
+    """Controlled 3-arm study (Zero-Shot vs Random Neg vs BM25 Hard-Neg) + Bootstrap CIs."""
+
+    scifact_docs: int
+    scifact_queries: int
+    nfcorpus_docs: int
+    nfcorpus_queries: int
+    train_triples: int
+    epochs: int
+    zero_shot_scifact: MultiBeirArmSummary
+    random_neg_scifact: MultiBeirArmSummary
+    hard_neg_scifact: MultiBeirArmSummary
+    zero_shot_nfcorpus: MultiBeirArmSummary
+    random_neg_nfcorpus: MultiBeirArmSummary
+    hard_neg_nfcorpus: MultiBeirArmSummary
+    hard_vs_zeroshot_scifact: PairedBootstrapResult
+    hard_vs_random_scifact: PairedBootstrapResult
+    random_vs_zeroshot_scifact: PairedBootstrapResult
+    hard_vs_zeroshot_nfcorpus: PairedBootstrapResult
+    hard_vs_random_nfcorpus: PairedBootstrapResult
+    notes: list[str] = Field(default_factory=list)
 
 
 def mine_bm25_hard_negatives(
@@ -60,12 +96,17 @@ def mine_bm25_hard_negatives(
     corpus_docs: list[Document],
     exclude_query_ids: set[str] | None = None,
     max_triples: int = 160,
+    negative_mode: Literal["hard_bm25", "random_inbatch"] = "hard_bm25",
+    seed: int = 42,
 ) -> list[HardNegativeTriple]:
-    """Mine hardest lexical BM25 distractors for each train query (zero test leakage)."""
+    """Mine hardest BM25 or matched random corpus distractors (zero test leakage)."""
     docs_by_id = {d.doc_id: d for d in corpus_docs}
-    chunks = build_contextual_chunks(corpus_docs, strategy=ChunkingStrategy.MARKDOWN)
-    bm25_idx = HybridRagIndex(chunks)
+    bm25_idx: HybridRagIndex | None = None
+    if negative_mode == "hard_bm25":
+        chunks = build_contextual_chunks(corpus_docs, strategy=ChunkingStrategy.MARKDOWN)
+        bm25_idx = HybridRagIndex(chunks)
 
+    rng = random.Random(seed)
     triples: list[HardNegativeTriple] = []
     blocked = exclude_query_ids or set()
     for q in train_queries:
@@ -76,12 +117,17 @@ def mine_bm25_hard_negatives(
         if gold_doc is None:
             continue
 
-        hits = bm25_idx.retrieve(q.query, strategy=RetrievalStrategy.BM25, top_k=15)
         hard_neg_doc: Document | None = None
-        for hit in hits:
-            if hit.chunk.doc_id not in rel_ids and hit.chunk.doc_id in docs_by_id:
-                hard_neg_doc = docs_by_id[hit.chunk.doc_id]
-                break
+        if bm25_idx is not None:
+            hits = bm25_idx.retrieve(q.query, strategy=RetrievalStrategy.BM25, top_k=15)
+            for hit in hits:
+                if hit.chunk.doc_id not in rel_ids and hit.chunk.doc_id in docs_by_id:
+                    hard_neg_doc = docs_by_id[hit.chunk.doc_id]
+                    break
+        else:
+            candidates = [d for d in corpus_docs if d.doc_id not in rel_ids]
+            if candidates:
+                hard_neg_doc = rng.choice(candidates)
         if hard_neg_doc is None:
             hard_neg_doc = next((d for d in corpus_docs if d.doc_id not in rel_ids), None)
         if hard_neg_doc is None:
@@ -127,13 +173,17 @@ def finetune_bge_contrastive(
     temperature: float = 0.05,
     eval_corpus_limit: int = 800,
     eval_query_limit: int = 80,
+    negative_mode: Literal["hard_bm25", "random_inbatch"] = "hard_bm25",
     seed: int = 42,
 ) -> ContrastiveFinetuneReport:
-    """Fine-tune BGE-small via BM25 hard-negative InfoNCE & evaluate held-out SciFact test."""
+    """Fine-tune BGE-small via InfoNCE & evaluate held-out SciFact with paired bootstrap CI."""
     torch.manual_seed(seed)
-    save_dir = Path(
-        output_dir or (Path.home() / ".cache" / "rag-bench" / "bge-scifact-contrastive")
+    default_sub = (
+        "bge-scifact-contrastive"
+        if negative_mode == "hard_bm25"
+        else "bge-scifact-contrastive-random"
     )
+    save_dir = Path(output_dir or (Path.home() / ".cache" / "rag-bench" / default_sub))
     save_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Load disjoint SciFact train and test splits (assert strict query separation)
@@ -157,6 +207,8 @@ def finetune_bge_contrastive(
         corpus_docs=full_corpus,
         exclude_query_ids=test_qids,
         max_triples=max_train_triples,
+        negative_mode=negative_mode,
+        seed=seed,
     )
     if not triples:
         raise RuntimeError("No valid training triples mined from SciFact train split.")
@@ -175,6 +227,11 @@ def finetune_bge_contrastive(
         queries=test_queries,
         strategy=RetrievalStrategy.DENSE,
         corpus_docs=len(eval_docs),
+    )
+    before_per_q = evaluate_index_per_query_ndcg(
+        idx=before_idx,
+        queries=test_queries,
+        strategy=RetrievalStrategy.DENSE,
     )
 
     # 3. Train top transformer blocks + pooler with InfoNCE + BM25 hard negatives
@@ -228,7 +285,7 @@ def finetune_bge_contrastive(
     model.save_pretrained(save_dir)
     tokenizer.save_pretrained(save_dir)
 
-    # 4. Evaluate fine-tuned encoder on held-out SciFact test split
+    # 4. Evaluate fine-tuned encoder on held-out SciFact test split + 1000-resample bootstrap
     ft_bi = HuggingFaceBiEncoder(model_name=str(save_dir), batch_size=24, use_query_prefix=True)
     after_idx = HybridRagIndex(eval_chunks, embedder=ft_bi)
     after_metrics = evaluate_index_on_queries(
@@ -240,10 +297,17 @@ def finetune_bge_contrastive(
         strategy=RetrievalStrategy.DENSE,
         corpus_docs=len(eval_docs),
     )
+    after_per_q = evaluate_index_per_query_ndcg(
+        idx=after_idx,
+        queries=test_queries,
+        strategy=RetrievalStrategy.DENSE,
+    )
+    boot = paired_bootstrap_test(before_per_q, after_per_q, n_resamples=1000, seed=seed)
 
     return ContrastiveFinetuneReport(
         base_model=model_name,
         output_dir=str(save_dir),
+        negative_mode=negative_mode,
         train_triples=len(triples),
         epochs=epochs,
         trainable_params=trainable_params,
@@ -263,12 +327,141 @@ def finetune_bge_contrastive(
         after_ndcg_at_10=after_metrics.ndcg_at_10,
         ndcg_delta=round(after_metrics.ndcg_at_10 - before_metrics.ndcg_at_10, 4),
         mrr_delta=round(after_metrics.mrr_at_10 - before_metrics.mrr_at_10, 4),
+        bootstrap_ci_95_low=boot.ci_95_low,
+        bootstrap_ci_95_high=boot.ci_95_high,
+        bootstrap_p_value=boot.p_value,
+        significant_p05=boot.significant_p05,
+    )
+
+
+def run_contrastive_ablation(
+    model_name: str = "BAAI/bge-small-en-v1.5",
+    max_train_triples: int = 128,
+    epochs: int = 2,
+    scifact_corpus_limit: int = 0,
+    scifact_query_limit: int = 0,
+    nfcorpus_corpus_limit: int = 0,
+    nfcorpus_query_limit: int = 100,
+    seed: int = 42,
+) -> ContrastiveAblationReport:
+    """Controlled 3-arm ablation (Zero-Shot vs Random Neg vs BM25 Hard-Neg) across BEIR."""
+    rand_dir = Path.home() / ".cache" / "rag-bench" / "bge-scifact-contrastive-random"
+    hard_dir = Path.home() / ".cache" / "rag-bench" / "bge-scifact-contrastive"
+
+    # Train matched models using minimal quick eval internally, then score identically below
+    finetune_bge_contrastive(
+        model_name=model_name,
+        output_dir=rand_dir,
+        max_train_triples=max_train_triples,
+        epochs=epochs,
+        eval_corpus_limit=200,
+        eval_query_limit=20,
+        negative_mode="random_inbatch",
+        seed=seed,
+    )
+    finetune_bge_contrastive(
+        model_name=model_name,
+        output_dir=hard_dir,
+        max_train_triples=max_train_triples,
+        epochs=epochs,
+        eval_corpus_limit=200,
+        eval_query_limit=20,
+        negative_mode="hard_bm25",
+        seed=seed,
+    )
+
+    zs_bi = HuggingFaceBiEncoder(model_name=model_name, batch_size=24)
+    rand_bi = HuggingFaceBiEncoder(model_name=str(rand_dir), batch_size=24, use_query_prefix=True)
+    hard_bi = HuggingFaceBiEncoder(model_name=str(hard_dir), batch_size=24, use_query_prefix=True)
+
+    # Evaluate on SciFact
+    sf_docs, sf_queries = load_beir_dataset(
+        dataset_name="scifact",
+        split="test",
+        corpus_limit=scifact_corpus_limit,
+        query_limit=scifact_query_limit,
+    )
+    sf_chunks = build_contextual_chunks(sf_docs, strategy=ChunkingStrategy.MARKDOWN)
+    sf_zs_idx = HybridRagIndex(sf_chunks, embedder=zs_bi)
+    sf_rand_idx = HybridRagIndex(sf_chunks, embedder=rand_bi)
+    sf_hard_idx = HybridRagIndex(sf_chunks, embedder=hard_bi)
+
+    sf_zs_sum = evaluate_index_on_queries(
+        "scifact", "test", "Zero-Shot BGE", sf_zs_idx, sf_queries, RetrievalStrategy.DENSE,
+        len(sf_docs),
+    )
+    sf_rand_sum = evaluate_index_on_queries(
+        "scifact", "test", "Random-Neg InfoNCE", sf_rand_idx, sf_queries, RetrievalStrategy.DENSE,
+        len(sf_docs),
+    )
+    sf_hard_sum = evaluate_index_on_queries(
+        "scifact", "test", "BM25 Hard-Neg InfoNCE", sf_hard_idx, sf_queries,
+        RetrievalStrategy.DENSE, len(sf_docs),
+    )
+
+    sf_zs_pq = evaluate_index_per_query_ndcg(sf_zs_idx, sf_queries, RetrievalStrategy.DENSE)
+    sf_rand_pq = evaluate_index_per_query_ndcg(sf_rand_idx, sf_queries, RetrievalStrategy.DENSE)
+    sf_hard_pq = evaluate_index_per_query_ndcg(sf_hard_idx, sf_queries, RetrievalStrategy.DENSE)
+
+    # Evaluate on NFCorpus (out-of-domain zero-shot transfer check)
+    nf_docs, nf_queries = load_beir_dataset(
+        dataset_name="nfcorpus",
+        split="test",
+        corpus_limit=nfcorpus_corpus_limit,
+        query_limit=nfcorpus_query_limit,
+    )
+    nf_chunks = build_contextual_chunks(nf_docs, strategy=ChunkingStrategy.MARKDOWN)
+    nf_zs_idx = HybridRagIndex(nf_chunks, embedder=zs_bi)
+    nf_rand_idx = HybridRagIndex(nf_chunks, embedder=rand_bi)
+    nf_hard_idx = HybridRagIndex(nf_chunks, embedder=hard_bi)
+
+    nf_zs_sum = evaluate_index_on_queries(
+        "nfcorpus", "test", "Zero-Shot BGE", nf_zs_idx, nf_queries, RetrievalStrategy.DENSE,
+        len(nf_docs),
+    )
+    nf_rand_sum = evaluate_index_on_queries(
+        "nfcorpus", "test", "Random-Neg InfoNCE", nf_rand_idx, nf_queries, RetrievalStrategy.DENSE,
+        len(nf_docs),
+    )
+    nf_hard_sum = evaluate_index_on_queries(
+        "nfcorpus", "test", "BM25 Hard-Neg InfoNCE", nf_hard_idx, nf_queries,
+        RetrievalStrategy.DENSE, len(nf_docs),
+    )
+
+    nf_zs_pq = evaluate_index_per_query_ndcg(nf_zs_idx, nf_queries, RetrievalStrategy.DENSE)
+    nf_rand_pq = evaluate_index_per_query_ndcg(nf_rand_idx, nf_queries, RetrievalStrategy.DENSE)
+    nf_hard_pq = evaluate_index_per_query_ndcg(nf_hard_idx, nf_queries, RetrievalStrategy.DENSE)
+
+    return ContrastiveAblationReport(
+        scifact_docs=len(sf_docs),
+        scifact_queries=len(sf_queries),
+        nfcorpus_docs=len(nf_docs),
+        nfcorpus_queries=len(nf_queries),
+        train_triples=max_train_triples,
+        epochs=epochs,
+        zero_shot_scifact=sf_zs_sum,
+        random_neg_scifact=sf_rand_sum,
+        hard_neg_scifact=sf_hard_sum,
+        zero_shot_nfcorpus=nf_zs_sum,
+        random_neg_nfcorpus=nf_rand_sum,
+        hard_neg_nfcorpus=nf_hard_sum,
+        hard_vs_zeroshot_scifact=paired_bootstrap_test(sf_zs_pq, sf_hard_pq, seed=seed),
+        hard_vs_random_scifact=paired_bootstrap_test(sf_rand_pq, sf_hard_pq, seed=seed),
+        random_vs_zeroshot_scifact=paired_bootstrap_test(sf_zs_pq, sf_rand_pq, seed=seed),
+        hard_vs_zeroshot_nfcorpus=paired_bootstrap_test(nf_zs_pq, nf_hard_pq, seed=seed),
+        hard_vs_random_nfcorpus=paired_bootstrap_test(nf_rand_pq, nf_hard_pq, seed=seed),
+        notes=[
+            "Controlled 3-arm negative mining ablation on identical train triples & seed.",
+            "Statistical significance tested via 1000-resample paired bootstrap on per-query nDCG.",
+        ],
     )
 
 
 __all__ = [
+    "ContrastiveAblationReport",
     "ContrastiveFinetuneReport",
     "HardNegativeTriple",
     "finetune_bge_contrastive",
     "mine_bm25_hard_negatives",
+    "run_contrastive_ablation",
 ]

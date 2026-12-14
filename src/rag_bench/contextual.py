@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from typing import Protocol
 
+import httpx
 import numpy as np
 
 from rag_bench.chunking import chunk_documents
@@ -78,3 +80,52 @@ def hyde_blend_query_vector(
     if norm > 0.0:
         blended = blended / norm
     return blended
+
+
+def generate_llm_hyde_passage(
+    query: str,
+    api_key: str,
+    base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/",
+    model: str = "gemini-3.5-flash-lite",
+    max_tokens: int = 160,
+    timeout_sec: float = 30.0,
+) -> str:
+    """Generate a real scientific hypothetical abstract snippet via OpenAI-compat LLM."""
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    prompt = (
+        "Write one concise scientific biomedical/technical abstract excerpt (2-3 sentences) "
+        f"that would directly verify or refute this scientific claim:\nClaim: {query}"
+    )
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": max_tokens,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are a biomedical and scientific literature retriever writing dense "
+                    "hypothetical evidence passages for dense retrieval expansion."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    for attempt in range(4):
+        try:
+            with httpx.Client(timeout=timeout_sec) as client:
+                resp = client.post(url, json=payload, headers=headers)
+            if resp.status_code in {429, 502, 503, 504} and attempt < 3:
+                time.sleep(12.0 * (attempt + 1))
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            text = str(data["choices"][0]["message"]["content"]).strip()
+            if text:
+                return text
+        except httpx.HTTPError:
+            if attempt >= 3:
+                raise
+            time.sleep(8.0 * (attempt + 1))
+    return synthesize_hyde_passage(query)

@@ -190,6 +190,91 @@ def evaluate_index_on_queries(
     )
 
 
+class PairedBootstrapResult(BaseModel):
+    """Non-parametric paired bootstrap confidence interval & two-sided p-value."""
+
+    num_queries: int
+    n_resamples: int
+    mean_baseline: float
+    mean_candidate: float
+    mean_delta: float
+    ci_95_low: float
+    ci_95_high: float
+    p_value: float
+    significant_p05: bool
+
+
+def evaluate_index_per_query_ndcg(
+    idx: HybridRagIndex,
+    queries: list[EvalQuery],
+    strategy: RetrievalStrategy,
+    top_k: int = 10,
+) -> list[float]:
+    """Return ordered per-query nDCG@k values for paired statistical testing."""
+    scores: list[float] = []
+    for q in queries:
+        hits = idx.retrieve(q.query, strategy=strategy, top_k=top_k)
+        ranked: list[str] = []
+        for h in hits:
+            if h.chunk.doc_id not in ranked:
+                ranked.append(h.chunk.doc_id)
+        scores.append(_ndcg_at_k(ranked, set(q.relevant_doc_ids), top_k))
+    return scores
+
+
+def paired_bootstrap_test(
+    baseline_scores: list[float],
+    candidate_scores: list[float],
+    n_resamples: int = 1000,
+    seed: int = 42,
+) -> PairedBootstrapResult:
+    """Compute 1000-resample percentile 95% CI and centered two-sided bootstrap p-value."""
+    if len(baseline_scores) != len(candidate_scores):
+        raise ValueError("baseline_scores and candidate_scores must have identical length")
+    if not baseline_scores:
+        return PairedBootstrapResult(
+            num_queries=0,
+            n_resamples=n_resamples,
+            mean_baseline=0.0,
+            mean_candidate=0.0,
+            mean_delta=0.0,
+            ci_95_low=0.0,
+            ci_95_high=0.0,
+            p_value=1.0,
+            significant_p05=False,
+        )
+
+    base_arr = np.asarray(baseline_scores, dtype=np.float64)
+    cand_arr = np.asarray(candidate_scores, dtype=np.float64)
+    diffs = cand_arr - base_arr
+    obs_delta = float(np.mean(diffs))
+    centered = diffs - obs_delta
+
+    rng = np.random.default_rng(seed)
+    n = len(diffs)
+    idx_mat = rng.integers(0, n, size=(n_resamples, n))
+    boot_deltas = diffs[idx_mat].mean(axis=1)
+    null_deltas = centered[idx_mat].mean(axis=1)
+
+    ci_low, ci_high = np.percentile(boot_deltas, [2.5, 97.5])
+    if abs(obs_delta) < 1e-12:
+        p_val = 1.0
+    else:
+        p_val = float((np.sum(np.abs(null_deltas) >= abs(obs_delta)) + 1.0) / (n_resamples + 1.0))
+
+    return PairedBootstrapResult(
+        num_queries=n,
+        n_resamples=n_resamples,
+        mean_baseline=round(float(np.mean(base_arr)), 4),
+        mean_candidate=round(float(np.mean(cand_arr)), 4),
+        mean_delta=round(obs_delta, 4),
+        ci_95_low=round(float(ci_low), 4),
+        ci_95_high=round(float(ci_high), 4),
+        p_value=round(p_val, 4),
+        significant_p05=p_val < 0.05,
+    )
+
+
 def run_multi_beir_benchmark(
     datasets: tuple[str, ...] = ("scifact", "nfcorpus"),
     corpus_limit: int = 800,
@@ -296,11 +381,14 @@ def save_rag_research_section(section: str, payload: object) -> Path:
 __all__ = [
     "BEIR_DATASET_BASES",
     "MultiBeirArmSummary",
+    "PairedBootstrapResult",
     "RegressionGateResult",
     "check_eval_regression_gate",
     "evaluate_index_on_queries",
+    "evaluate_index_per_query_ndcg",
     "load_beir_dataset",
     "load_rag_research_summary",
+    "paired_bootstrap_test",
     "rag_research_summary_path",
     "run_multi_beir_benchmark",
     "save_rag_research_section",

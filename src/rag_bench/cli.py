@@ -180,6 +180,64 @@ def judge_calibrate_cmd(
         )
 
 
+@app.command("nli-sweep")
+def nli_sweep_cmd(
+    json_out: Annotated[bool, typer.Option("--json", help="Print JSON report.")] = False,
+) -> None:
+    """Sweep DeBERTa NLI entailment threshold on dev split & score frozen held-out half."""
+    from rag_bench.beir_multi import save_rag_research_section
+    from rag_bench.judge import sweep_nli_calibration
+
+    report = sweep_nli_calibration()
+    save_rag_research_section("nli_threshold_sweep", report.model_dump(mode="json"))
+    if json_out:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    console.print(
+        f"[green]Selected threshold={report.selected_threshold:.2f}[/green] | "
+        f"Held-out F1={report.heldout_f1:.3f} kappa={report.heldout_cohen_kappa:.3f} "
+        f"(vs default 0.45 F1={report.default_045_heldout_f1:.3f})"
+    )
+
+
+@app.command("contrastive-ablation")
+def contrastive_ablation_cmd(
+    triples: Annotated[int, typer.Option(help="Train triples per condition.")] = 128,
+    epochs: Annotated[int, typer.Option(help="InfoNCE training epochs.")] = 2,
+    scifact_corpus: Annotated[int, typer.Option(help="SciFact corpus size (0 = all).")] = 0,
+    scifact_queries: Annotated[int, typer.Option(help="SciFact queries (0 = all).")] = 0,
+    nfcorpus_corpus: Annotated[int, typer.Option(help="NFCorpus corpus size (0 = all).")] = 0,
+    nfcorpus_queries: Annotated[int, typer.Option(help="NFCorpus test queries.")] = 100,
+    json_out: Annotated[bool, typer.Option("--json", help="Print JSON report.")] = False,
+) -> None:
+    """Run controlled Zero-Shot vs Random-Neg vs BM25 Hard-Neg InfoNCE + bootstrap CIs."""
+    from rag_bench.beir_multi import save_rag_research_section
+    from rag_bench.contrastive_finetune import run_contrastive_ablation
+
+    report = run_contrastive_ablation(
+        max_train_triples=triples,
+        epochs=epochs,
+        scifact_corpus_limit=scifact_corpus,
+        scifact_query_limit=scifact_queries,
+        nfcorpus_corpus_limit=nfcorpus_corpus,
+        nfcorpus_query_limit=nfcorpus_queries,
+    )
+    save_rag_research_section("contrastive_ablation", report.model_dump(mode="json"))
+    if json_out:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    b_hs = report.hard_vs_zeroshot_scifact
+    b_hr = report.hard_vs_random_scifact
+    console.print(
+        f"[green]SciFact ({report.scifact_docs}d x {report.scifact_queries}q)[/green] "
+        f"ZS={report.zero_shot_scifact.ndcg_at_10:.4f} | "
+        f"Rand={report.random_neg_scifact.ndcg_at_10:.4f} | "
+        f"Hard={report.hard_neg_scifact.ndcg_at_10:.4f} "
+        f"(Hard-ZS={b_hs.mean_delta:+.4f}, p={b_hs.p_value:.4f}; "
+        f"Hard-Rand={b_hr.mean_delta:+.4f}, p={b_hr.p_value:.4f})"
+    )
+
+
 @app.command("eval-gate")
 def eval_gate_cmd(
     min_ndcg: Annotated[float, typer.Option(help="Minimum allowed best nDCG@10.")] = 0.50,

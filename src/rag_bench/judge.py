@@ -152,6 +152,7 @@ def verify_semantic_entailment(
     retrieved: list[RetrievedChunk],
     abstained: bool = False,
     backend: str = "msmarco",
+    entailment_threshold: float = 0.45,
 ) -> GroundednessReport:
     """Fuse lexical grounding with either MS-MARCO CrossEncoder or DeBERTa 3-class NLI."""
     base = verify_groundedness(
@@ -165,14 +166,18 @@ def verify_semantic_entailment(
     clean_claims = [_CITATION_REF_RE.sub("", c).strip() for c in claims]
 
     if backend == "nli_deberta":
-        from rag_bench.neural_models import HuggingFaceNLIJudge
+        from rag_bench.neural_models import get_nli_judge
 
-        nli = HuggingFaceNLIJudge()
+        nli = get_nli_judge()
         nli_scores = nli.score_entailment([(context_text, hyp) for hyp in clean_claims])
         entailed = 0
         flagged: list[str] = []
         for raw_claim, probs in zip(claims, nli_scores, strict=True):
-            if probs["entailment"] >= 0.45 and probs["entailment"] > probs["contradiction"]:
+            is_entailed = (
+                probs["entailment"] >= entailment_threshold
+                and probs["entailment"] > probs["contradiction"]
+            )
+            if is_entailed:
                 entailed += 1
             else:
                 flagged.append(raw_claim)
@@ -180,9 +185,9 @@ def verify_semantic_entailment(
         fused = round(nli_ratio, 4)
         return base.model_copy(update={"faithfulness_score": fused, "unsupported_claims": flagged})
 
-    from rag_bench.neural_models import HuggingFaceCrossEncoder
+    from rag_bench.neural_models import get_cross_encoder
 
-    reranker = HuggingFaceCrossEncoder()
+    reranker = get_cross_encoder()
     pairs = [(hyp, context_text) for hyp in clean_claims]
     raw_scores = reranker.score_pairs(pairs)
     entailed = sum(1 for sc in raw_scores if float(sc) > -1.0)
@@ -333,6 +338,7 @@ GROUNDING_CALIBRATION_SET: tuple[CalibrationCase, ...] = (
 def evaluate_judge_calibration(
     backend: str = "lexical",
     cases: tuple[CalibrationCase, ...] = GROUNDING_CALIBRATION_SET,
+    entailment_threshold: float = 0.45,
 ) -> JudgeCalibrationReport:
     """Evaluate agreement (F1 & Cohen's kappa) between automated judge and human labels."""
     y_true = [1 if c.grounded else 0 for c in cases]
@@ -357,6 +363,7 @@ def evaluate_judge_calibration(
                 answer=c.claim,
                 retrieved=[rc],
                 backend=backend,
+                entailment_threshold=entailment_threshold,
             )
             y_pred.append(1 if rep.faithfulness_score >= 0.5 else 0)
 
@@ -369,4 +376,80 @@ def evaluate_judge_calibration(
         recall=round(float(recall_score(y_true, y_pred, zero_division=0)), 4),
         f1=round(float(f1_score(y_true, y_pred, zero_division=0)), 4),
         cohen_kappa=round(kappa, 4),
+    )
+
+
+class ThresholdCalibrationPoint(BaseModel):
+    """Dev-split NLI metrics measured at one entailment probability cutoff."""
+
+    threshold: float
+    dev_accuracy: float
+    dev_f1: float
+    dev_cohen_kappa: float
+
+
+class NLIThresholdSweepReport(BaseModel):
+    """Threshold optimization on stratified dev split + frozen held-out test evaluation."""
+
+    dev_cases: int
+    heldout_cases: int
+    selected_threshold: float
+    dev_sweep: list[ThresholdCalibrationPoint] = Field(default_factory=list)
+    heldout_accuracy: float
+    heldout_f1: float
+    heldout_cohen_kappa: float
+    default_045_heldout_f1: float
+    default_045_heldout_kappa: float
+
+
+def sweep_nli_calibration(
+    thresholds: tuple[float, ...] = (0.15, 0.25, 0.35, 0.45, 0.55),
+    cases: tuple[CalibrationCase, ...] = GROUNDING_CALIBRATION_SET,
+) -> NLIThresholdSweepReport:
+    """Tune DeBERTa NLI threshold on stratified dev cases and score frozen held-out half."""
+    dev_cases = tuple(c for idx, c in enumerate(cases) if idx % 2 == 0)
+    heldout_cases = tuple(c for idx, c in enumerate(cases) if idx % 2 == 1)
+
+    sweep: list[ThresholdCalibrationPoint] = []
+    best_thresh = thresholds[0]
+    best_key = (-1.0, -1.0, -1.0)
+    for thresh in thresholds:
+        rep = evaluate_judge_calibration(
+            backend="nli_deberta",
+            cases=dev_cases,
+            entailment_threshold=thresh,
+        )
+        sweep.append(
+            ThresholdCalibrationPoint(
+                threshold=thresh,
+                dev_accuracy=rep.accuracy,
+                dev_f1=rep.f1,
+                dev_cohen_kappa=rep.cohen_kappa,
+            )
+        )
+        key = (rep.f1, rep.cohen_kappa, rep.accuracy)
+        if key > best_key:
+            best_key = key
+            best_thresh = thresh
+
+    heldout_best = evaluate_judge_calibration(
+        backend="nli_deberta",
+        cases=heldout_cases,
+        entailment_threshold=best_thresh,
+    )
+    heldout_def = evaluate_judge_calibration(
+        backend="nli_deberta",
+        cases=heldout_cases,
+        entailment_threshold=0.45,
+    )
+    return NLIThresholdSweepReport(
+        dev_cases=len(dev_cases),
+        heldout_cases=len(heldout_cases),
+        selected_threshold=best_thresh,
+        dev_sweep=sweep,
+        heldout_accuracy=heldout_best.accuracy,
+        heldout_f1=heldout_best.f1,
+        heldout_cohen_kappa=heldout_best.cohen_kappa,
+        default_045_heldout_f1=heldout_def.f1,
+        default_045_heldout_kappa=heldout_def.cohen_kappa,
     )

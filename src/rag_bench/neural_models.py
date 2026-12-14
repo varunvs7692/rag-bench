@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import torch
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
@@ -262,3 +264,25 @@ class HuggingFaceNLIJudge:
                     }
                 )
         return results
+
+
+@lru_cache(maxsize=4)
+def get_bi_encoder(model_name: str = "BAAI/bge-small-en-v1.5") -> HuggingFaceBiEncoder:
+    """Return process-cached Bi-Encoder instance."""
+    return HuggingFaceBiEncoder(model_name=model_name)
+
+
+@lru_cache(maxsize=4)
+def get_cross_encoder(
+    model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+) -> HuggingFaceCrossEncoder:
+    """Return process-cached Cross-Encoder instance."""
+    return HuggingFaceCrossEncoder(model_name=model_name)
+
+
+@lru_cache(maxsize=4)
+def get_nli_judge(
+    model_name: str = "cross-encoder/nli-deberta-v3-xsmall",
+) -> HuggingFaceNLIJudge:
+    """Return process-cached 3-class DeBERTa NLI judge instance."""
+    return HuggingFaceNLIJudge(model_name=model_name)
