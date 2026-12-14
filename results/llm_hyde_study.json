@@ -1,0 +1,85 @@
+{
+  "dataset": "scifact/test",
+  "corpus_docs": 5183,
+  "num_queries": 50,
+  "model": "gemini-3.5-flash-lite",
+  "arms": [
+    {
+      "arm": "Contextual BM25",
+      "r1": 0.64,
+      "r10": 0.899,
+      "mrr10": 0.7435,
+      "ndcg10": 0.7742
+    },
+    {
+      "arm": "BGE Zero-Shot Dense",
+      "r1": 0.479,
+      "r10": 0.756,
+      "mrr10": 0.6129,
+      "ndcg10": 0.6408
+    },
+    {
+      "arm": "Template HyDE Dense",
+      "r1": 0.479,
+      "r10": 0.756,
+      "mrr10": 0.6042,
+      "ndcg10": 0.6337
+    },
+    {
+      "arm": "Live LLM HyDE Dense (gemini-3.5-flash-lite)",
+      "r1": 0.559,
+      "r10": 0.816,
+      "mrr10": 0.688,
+      "ndcg10": 0.7138
+    },
+    {
+      "arm": "BGE + MS-MARCO Fusion",
+      "r1": 0.61,
+      "r10": 0.869,
+      "mrr10": 0.7079,
+      "ndcg10": 0.7447
+    },
+    {
+      "arm": "Live LLM HyDE + MS-MARCO (gemini-3.5-flash-lite)",
+      "r1": 0.61,
+      "r10": 0.869,
+      "mrr10": 0.7092,
+      "ndcg10": 0.7459
+    }
+  ],
+  "bootstrap_llm_hyde_vs_bge_dense": {
+    "num_queries": 50,
+    "n_resamples": 1000,
+    "mean_baseline": 0.6408,
+    "mean_candidate": 0.7138,
+    "mean_delta": 0.073,
+    "ci_95_low": 0.0212,
+    "ci_95_high": 0.1279,
+    "p_value": 0.01,
+    "significant_p05": true
+  },
+  "bootstrap_llm_hyde_vs_template_hyde": {
+    "num_queries": 50,
+    "n_resamples": 1000,
+    "mean_baseline": 0.6337,
+    "mean_candidate": 0.7138,
+    "mean_delta": 0.0801,
+    "ci_95_low": 0.0261,
+    "ci_95_high": 0.137,
+    "p_value": 0.003,
+    "significant_p05": true
+  },
+  "bootstrap_llm_hyde_ce_vs_bge_ce": {
+    "num_queries": 50,
+    "n_resamples": 1000,
+    "mean_baseline": 0.7447,
+    "mean_candidate": 0.7459,
+    "mean_delta": 0.0012,
+    "ci_95_low": 0.0,
+    "ci_95_high": 0.0033,
+    "p_value": 0.1219,
+    "significant_p05": false
+  },
+  "sample_hypothetical_snippet": "Nanoparticulate 0-dimensional biomaterials, particularly bioactive calcium phosphate and metallic quantum dots, exhibit pronounced inductive properties by modulating intracellular signaling pathways to direct progenitor cell fate. In vitro ",
+  "bm25_baseline_ndcg10": 0.7742
+}

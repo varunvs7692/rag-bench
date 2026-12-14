@@ -105,9 +105,14 @@ Measured via `python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0` 
 2. **Cross-Domain OOD Transfer (`ragbench beir-multi`, `50` queries each)**: Evaluating both `SciFact` (`600` docs) and unseen medical `NFCorpus` (`1,047` docs):
    - **`scifact`**: Zero-Shot BGE `0.7878` &rarr; **Fine-Tuned BGE `0.8141` nDCG@10** (`33.85 ms` p50), BGE+MS-MARCO `0.8791` (`1635.2 ms`).
    - **`nfcorpus` (Zero-Shot OOD)**: Contextual BM25 `0.3789`, BGE Zero-Shot `0.4644`, BGE+MS-MARCO `0.4222` (`1681.5 ms`), **Fine-Tuned BGE `0.4755` (`+0.0111` at `32.48 ms` — `51.8×` faster & `+0.0533` above CrossEncoder fusion)**.
-3. **Ground-Truth Judge Calibration (`ragbench judge-calibrate --nli`, 16 curated cases)**:
-   - `lexical`: `Acc=81.25%`, `F1=0.7692`, `kappa=0.625` | `msmarco`: `Acc=93.75%`, `F1=0.9412`, **`kappa=0.875`** | `nli_deberta` (`nli-deberta-v3-xsmall`): `Acc=75.0%`, **`Precision=100.0%`**, `Recall=50.0%`, `kappa=0.500`.
-4. **O(Δ) Incremental Indexing & CI Gate (`HybridRagIndex.add_documents`, `ragbench eval-gate`)**: Upserts BM25 statistics, Dense vectors, Knowledge Graph nodes, and ColBERT token matrices incrementally without rebuilding existing documents.
+3. **Ground-Truth Judge Calibration (`ragbench judge-calibrate --nli`, 16 curated cases) & Threshold Sweep:**
+   - `lexical`: `Acc=81.25%`, `F1=0.7692`, `kappa=0.625` | `msmarco`: `Acc=93.75%`, `F1=0.9412`, **`kappa=0.875`** | `nli_deberta` (`nli-deberta-v3-xsmall`): `Acc=75.0%`, **`Precision=100.0%`**, `Recall=50.0%`, `kappa=0.500` (invariant across thresholds `0.15..0.55` on stratified dev/held-out halves due to bimodal `neutral` OOD predictions, [`results/nli_sweep.json`](results/nli_sweep.json)).
+4. **Full-Corpus Controlled Negative-Mining Ablation + Bootstrap Significance (`ragbench contrastive-ablation`):** Evaluated zero-shot vs matched `Random-Neg InfoNCE` vs `BM25 Hard-Neg InfoNCE` (`128` triples, `2` epochs) across **all `5,183` SciFact docs × `300` test queries** and **`3,633` NFCorpus docs × `100` queries**:
+   - **SciFact (`5,183 × 300`):** `Zero-Shot BGE` `0.5849 nDCG@10` -> **`Random-Neg InfoNCE` `0.6179`** (`+0.0330`, `95% CI [+0.0180, +0.0483]`, **$p=0.001$**), **`BM25 Hard-Neg InfoNCE` `0.6121`** (`+0.0272`, `95% CI [+0.0136, +0.0414]`, **$p=0.001$**). Direct comparison `Hard-Neg vs Random-Neg` is non-significant (`-0.0058`, $p=0.1359$), showing un-denoised BM25 top negatives contain unannotated false negatives and domain adaptation drives the lift ([`results/contrastive_ablation.json`](results/contrastive_ablation.json)).
+   - **NFCorpus OOD (`3,633 × 100`):** Zero forgetting (`0.3681 -> 0.3764`, $p=0.0969$).
+5. **Live `gemini-3.5-flash-lite` HyDE vs Template HyDE (`scripts/llm_hyde_study.py`, `5,183` docs × `50` queries):**
+   - `BGE Dense` `0.6408`, `Template HyDE Dense` `0.6337`, **`Live Gemini HyDE Dense` `0.7138`** (**`+0.0730`** over BGE Dense, $p=0.010$; **`+0.0801`** over Template HyDE, $p=0.003$). Paired with `BM25+Dense RRF` + `MS-MARCO CrossEncoder`, marginal lift saturates (`0.7447 -> 0.7459`, $p=0.1219$, n.s.; [`results/llm_hyde_study.json`](results/llm_hyde_study.json)).
+6. **O(Δ) Incremental Indexing & CI Gate (`HybridRagIndex.add_documents`, `ragbench eval-gate`)**: Upserts BM25 statistics, Dense vectors, Knowledge Graph nodes, and ColBERT token matrices incrementally without rebuilding existing documents.
 
 ## Quickstart
 
