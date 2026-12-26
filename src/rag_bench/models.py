@@ -140,6 +140,7 @@ class RagSettings(BaseSettings):
     rate_limit_rpm: int = 240
     redact_pii_enabled: bool = True
     allowed_ingest_root: str | None = None
+    max_upload_bytes: int = 10 * 1024 * 1024
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://127.0.0.1:3000",

@@ -17,13 +17,27 @@ _PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "API_SECRET",
         re.compile(
-            r"\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
+            r"\b(?:"
+            r"sk-[A-Za-z0-9_-]{16,}"
+            r"|ghp_[A-Za-z0-9]{16,}"
+            r"|github_pat_[A-Za-z0-9_]{20,}"
+            r"|hf_[A-Za-z0-9]{16,}"
+            r"|AKIA[0-9A-Z]{16}"
+            r"|AIza[0-9A-Za-z_-]{30,}"
+            r")\b"
         ),
     ),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("PHONE", re.compile(r"(?<!\d)(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b")),
 )
+
+_KNOWN_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_MAX_TRACKED_CLIENTS = 1024
+
+
+def _escape_prom_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 def redact_pii(text: str) -> tuple[str, list[str]]:
@@ -50,10 +64,24 @@ class RagPrometheusRegistry:
         self.rate_limited = 0
 
     def observe(self, method: str, path: str, status: int, sec: float) -> None:
+        safe_method = method.upper() if method.upper() in _KNOWN_METHODS else "OTHER"
+        safe_path = _escape_prom_label(path)
         with self._lock:
-            self.requests[(method, path, status)] += 1
+            self.requests[(safe_method, safe_path, status)] += 1
             self.duration_sum += sec
             self.duration_count += 1
+
+    def inc_auth_rejection(self) -> None:
+        with self._lock:
+            self.auth_rejections += 1
+
+    def inc_rate_limited(self) -> None:
+        with self._lock:
+            self.rate_limited += 1
+
+    def inc_pii_redactions(self, count: int = 1) -> None:
+        with self._lock:
+            self.pii_redactions_total += count
 
     def render(self) -> str:
         lines = [
@@ -97,6 +125,16 @@ class RagSecurityMiddleware(BaseHTTPMiddleware):
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
+    def _prune_stale_clients(self, now: float) -> None:
+        stale_keys: list[str] = []
+        for client_key, q in self._hits.items():
+            while q and now - q[0] >= 60.0:
+                q.popleft()
+            if not q:
+                stale_keys.append(client_key)
+        for client_key in stale_keys:
+            del self._hits[client_key]
+
     def _authorized(self, request: Request) -> bool:
         if not self.api_key:
             return True
@@ -112,24 +150,26 @@ class RagSecurityMiddleware(BaseHTTPMiddleware):
         raw_path = request.url.path
         if raw_path == "/metrics":
             if not self._authorized(request):
-                self.registry.auth_rejections += 1
+                self.registry.inc_auth_rejection()
                 return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
             return PlainTextResponse(self.registry.render(), media_type="text/plain; version=0.0.4")
 
         remaining = self.rate_limit_rpm
         if request.method != "OPTIONS" and raw_path.startswith("/api/"):
             if not self._authorized(request):
-                self.registry.auth_rejections += 1
+                self.registry.inc_auth_rejection()
                 return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
             key = request.client.host if request.client else "local"
             now = time.monotonic()
             with self._lock:
+                if len(self._hits) > _MAX_TRACKED_CLIENTS:
+                    self._prune_stale_clients(now)
                 q = self._hits[key]
                 while q and now - q[0] >= 60.0:
                     q.popleft()
                 if len(q) >= self.rate_limit_rpm:
-                    self.registry.rate_limited += 1
+                    self.registry.inc_rate_limited()
                     return JSONResponse(
                         status_code=429,
                         headers={"Retry-After": "60", "X-RateLimit-Remaining": "0"},

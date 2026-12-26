@@ -47,17 +47,35 @@ def load_text_document(path: Path) -> Document:
     )
 
 
-def ingest_path(target: Path) -> list[Document]:
-    """Load a single file or recursively scan a directory for PDF/Markdown/text docs."""
+def ingest_path(target: Path, allowed_root: Path | None = None) -> list[Document]:
+    """Load a single file or recursively scan a directory for PDF/Markdown/text docs.
+
+    When `target` is a directory (or `allowed_root` is provided), symlinks that resolve
+    outside the allowed root or to unsupported extensions are skipped.
+    """
     if not target.exists():
         raise FileNotFoundError(f"Ingestion target does not exist: {target}")
+    root = (allowed_root or (target if target.is_dir() else target.parent)).resolve()
+    resolved_target = target.resolve()
+    try:
+        resolved_target.relative_to(root)
+    except ValueError as exc:
+        raise PermissionError(f"Ingestion target escapes allowed root: {target}") from exc
+
     paths = [target] if target.is_file() else sorted(target.rglob("*"))
     docs: list[Document] = []
     for p in paths:
-        if not p.is_file() or p.suffix.lower() not in SUPPORTED_SUFFIXES:
+        if p.suffix.lower() not in SUPPORTED_SUFFIXES:
             continue
-        if p.suffix.lower() == ".pdf":
-            docs.append(load_pdf_document(p))
+        resolved = p.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            continue
+        if not resolved.is_file() or resolved.suffix.lower() not in SUPPORTED_SUFFIXES:
+            continue
+        if resolved.suffix.lower() == ".pdf":
+            docs.append(load_pdf_document(resolved))
         else:
-            docs.append(load_text_document(p))
+            docs.append(load_text_document(resolved))
     return docs

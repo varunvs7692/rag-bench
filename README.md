@@ -63,7 +63,7 @@ flowchart LR
 
 ## Measured Benchmark Results (28-Query Corpus: 25 Answerable + Multi-Hop + 3 Adversarial OOB)
 
-Observed locally via `ragbench eval --out BENCHMARK.md` on the 15-document technical corpus (local deterministic SVD embeddings + NetworkX GraphRAG + extractive grounded generator):
+Observed locally on the 15-document technical corpus (local deterministic SVD embeddings + NetworkX GraphRAG + extractive grounded generator). `ragbench eval --out BENCHMARK.md` evaluates the **7 local arms** (saved in [`BENCHMARK.md`](BENCHMARK.md)); the 8th CPU neural `MS-MARCO CrossEncoder` row below was measured separately (expect minor run-to-run latency variance between snapshots):
 
 | Pipeline Configuration | R@1 | R@3 | R@5 | MRR@5 | nDCG@5 | Faithfulness | Abstention | p50 (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -109,16 +109,17 @@ Measured via `python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0` 
    - `lexical`: `Acc=81.25%`, `F1=0.7692`, `kappa=0.625` | `msmarco`: `Acc=93.75%`, `F1=0.9412`, **`kappa=0.875`** | `nli_deberta` (`nli-deberta-v3-xsmall`): `Acc=75.0%`, **`Precision=100.0%`**, `Recall=50.0%`, `kappa=0.500` (invariant across thresholds `0.15..0.55` on stratified dev/held-out halves due to bimodal `neutral` OOD predictions, [`results/nli_sweep.json`](results/nli_sweep.json)).
 4. **Full-Corpus Controlled Negative-Mining Ablation + Bootstrap Significance (`ragbench contrastive-ablation`):** Evaluated zero-shot vs matched `Random-Neg InfoNCE` vs `BM25 Hard-Neg InfoNCE` (`128` triples, `2` epochs) across **all `5,183` SciFact docs × `300` test queries** and **`3,633` NFCorpus docs × `100` queries**:
    - **SciFact (`5,183 × 300`):** `Zero-Shot BGE` `0.5849 nDCG@10` -> **`Random-Neg InfoNCE` `0.6179`** (`+0.0330`, `95% CI [+0.0180, +0.0483]`, **$p=0.001$**), **`BM25 Hard-Neg InfoNCE` `0.6121`** (`+0.0272`, `95% CI [+0.0136, +0.0414]`, **$p=0.001$**). Direct comparison `Hard-Neg vs Random-Neg` is non-significant (`-0.0058`, $p=0.1359$), showing un-denoised BM25 top negatives contain unannotated false negatives and domain adaptation drives the lift ([`results/contrastive_ablation.json`](results/contrastive_ablation.json)).
+   - **Full-Corpus Fusion Sweep ([`results/fusion_study.md`](results/fusion_study.md), [`results/fusion_study.csv`](results/fusion_study.csv)):** On all `5,183 × 300` SciFact queries, `Hybrid RRF (BM25 + BGE Zero-Shot, k=20)` reaches **`0.6610 nDCG@10`**, beating `Hybrid RRF (BM25 + BGE-FT, k=60)` (`0.6596`), `Hybrid RRF (BM25 + BGE Zero-Shot, k=60)` (`0.6508`), weighted `MS-MARCO` fusions (`0.6478–0.6514`), and `MS-MARCO CrossEncoder Only` (`0.5579`).
    - **NFCorpus OOD (`3,633 × 100`):** Zero forgetting (`0.3681 -> 0.3764`, $p=0.0969$).
 5. **Live `gemini-3.5-flash-lite` HyDE vs Template HyDE (`scripts/llm_hyde_study.py`, `5,183` docs × `50` queries):**
-   - `BGE Dense` `0.6408`, `Template HyDE Dense` `0.6337`, **`Live Gemini HyDE Dense` `0.7138`** (**`+0.0730`** over BGE Dense, $p=0.010$; **`+0.0801`** over Template HyDE, $p=0.003$). Paired with `BM25+Dense RRF` + `MS-MARCO CrossEncoder`, marginal lift saturates (`0.7447 -> 0.7459`, $p=0.1219$, n.s.; [`results/llm_hyde_study.json`](results/llm_hyde_study.json)).
+   - `BGE Dense` `0.6408`, `Template HyDE Dense` `0.6337`, **`Live Gemini HyDE Dense` `0.7138`** (**`+0.0730`** over BGE Dense, $p=0.010$; **`+0.0801`** over Template HyDE, $p=0.003$). Paired with `BM25+Dense RRF` + `MS-MARCO CrossEncoder`, marginal lift saturates (`0.7447 -> 0.7459`, $p=0.1219$, n.s.; [`results/llm_hyde_study.json`](results/llm_hyde_study.json), [`results/llm_hyde_study.md`](results/llm_hyde_study.md)).
 6. **O(Δ) Incremental Indexing & CI Gate (`HybridRagIndex.add_documents`, `ragbench eval-gate`)**: Upserts BM25 statistics, Dense vectors, Knowledge Graph nodes, and ColBERT token matrices incrementally without rebuilding existing documents.
 
 ## Quickstart
 
 ```bash
 cd rag-bench
-# Run linter, strict typecheck (25 files), and pytest suite (fast CI: pytest -m "not slow")
+# Run linter, strict typecheck (27 files), and pytest suite (fast CI: pytest -m "not slow")
 ruff check src tests
 mypy src
 pytest -m "not slow" -v
@@ -147,6 +148,6 @@ python -m rag_bench.cli serve --port 8001
 
 | What Is Proven (Verified Locally) | What Is NOT Proven Here |
 |---|---|
-| Full public `BeIR/scifact` (`5,183` corpus docs × `300` test queries) retrieval evaluation + BM25 hard-negative BGE contrastive fine-tuning (`+0.0115` SciFact / `+0.0111` NFCorpus OOD) and 3-judge Cohen's $\kappa$ calibration (`msmarco` `0.875`, `nli_deberta` `0.500`). | Learned sparse SPLADE, multi-node Qdrant/Milvus clusters, or >1K-pair multi-GPU contrastive pretraining. |
-| Working BGE + `MS-MARCO` CrossEncoder reranking, token-level ColBERT `MaxSim`, OpenCV diagram ingestion, SSE pipeline, PII redaction, and Prometheus `/metrics`. | External live `pgvector`/`Redis` container latency on large clusters (`Docker Desktop` daemon offline locally; verified unit logic & fallback paths). |
-| Fast CI unit verification (`pytest -m "not slow"`) plus full HuggingFace end-to-end tests (`16/16` passing). | Cloud OpenAI/Anthropic multi-turn answer quality (`OPENAI_API_KEY` unset; local mode uses extractive + small `SmolLM2-135M`). |
+| Full public `BeIR/scifact` (`5,183` corpus docs × `300` test queries) evaluation in [`results/fusion_study.md`](results/fusion_study.md) (`Hybrid RRF BM25+BGE k=20` = `0.6610 nDCG@10` beats weighted `MS-MARCO` fusions `0.6478–0.6514` and `MS-MARCO Only` `0.5579`) and controlled contrastive ablation in [`results/contrastive_ablation.json`](results/contrastive_ablation.json) (`Random-Neg` `0.6179` vs `Hard-Neg` `0.6121`, `p=0.1359` n.s.; both beat zero-shot `0.5849` at `p=0.001`). | Internal 15-doc / 28-query corpus saturates at `1.000` (`R@3`, `R@5`, `MRR@5`, `nDCG@5`, `Faithfulness`) on 5 of 7 local arms (`BENCHMARK.md`), so it does **not** differentiate hybrid, rerank, GraphRAG, or CrossEncoder quality; smaller `350`–`1,000` doc SciFact slices also inflate scores versus full-corpus `5,183`-doc runs. |
+| Working BGE + `MS-MARCO` CrossEncoder reranking, token-level ColBERT `MaxSim`, OpenCV diagram ingestion, SSE pipeline, PII redaction (incl. `/api/crag`), upload size/extension guards, symlink-confined `/api/ingest`, and Prometheus `/metrics`. | Heuristic `synthesize_hyde_passage` is a static template (`0.6337` vs `0.6408` BGE Dense); real LLM HyDE lift requires an external LLM ([`results/llm_hyde_study.md`](results/llm_hyde_study.md): `+0.0730` dense lift `p=0.010`, saturates to `+0.0012` `p=0.1219` after RRF+CrossEncoder). `build_contextual_chunks` uses deterministic title/section/160-char header enrichment, **not** Anthropic LLM-generated contextual summaries. |
+| 3-judge Cohen's κ calibration on 16 curated cases (`lexical` `0.625`, `msmarco` `0.875`, `nli_deberta` `0.500` threshold-invariant across `0.15..0.55` in [`results/nli_sweep.json`](results/nli_sweep.json)) and fast CI verification (`ruff`, `mypy --strict`, `pytest -m "not slow"`). | Default `msmarco` semantic judge uses `cross-encoder/ms-marco-MiniLM-L-6-v2` **query-passage relevance** fused 50/50 with lexical overlap — **not** a calibrated 3-class MNLI entailment classifier. Also not proven: SPLADE, multi-node Qdrant/Milvus, live `pgvector`/`Redis` cluster latency, or multi-turn cloud LLM answer quality (`OPENAI_API_KEY` unset; local mode uses extractive + `SmolLM2-135M`). |

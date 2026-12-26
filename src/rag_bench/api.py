@@ -7,6 +7,7 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +23,7 @@ from rag_bench.corpus import get_eval_queries, get_sample_corpus
 from rag_bench.crag import CorrectiveRagAgent, CRAGTrace
 from rag_bench.evals import render_rag_benchmark_markdown, run_rag_benchmark
 from rag_bench.generator import GroundedRagPipeline
-from rag_bench.ingest import ingest_path
+from rag_bench.ingest import SUPPORTED_SUFFIXES, ingest_path
 from rag_bench.judge import evaluate_judge_calibration
 from rag_bench.models import (
     ChunkingStrategy,
@@ -51,25 +52,40 @@ _BLOCKED_INGEST_PATTERNS = (
     "/root/",
     "credentials",
 )
+_BLOCKED_PATH_PARTS = frozenset({".git", ".ssh", ".aws", ".gnupg", ".env"})
+ALLOWED_UPLOAD_SUFFIXES = SUPPORTED_SUFFIXES | {".png", ".jpg", ".jpeg"}
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _check_sensitive_path(value: str) -> None:
+    normalized = value.strip().replace("\\", "/").lower()
+    for pat in _BLOCKED_INGEST_PATTERNS:
+        if pat in normalized:
+            raise HTTPException(status_code=403, detail=f"Blocked sensitive path pattern: {pat}")
+    for part in normalized.split("/"):
+        if part in _BLOCKED_PATH_PARTS or part.startswith(".env."):
+            raise HTTPException(status_code=403, detail=f"Blocked sensitive path segment: {part}")
 
 
 def _confine_ingest_path(raw_path: str, allowed_root: Path) -> Path:
     """Resolve an ingest path strictly within `allowed_root`, blocking sensitive locations."""
-    normalized = raw_path.strip().replace("\\", "/").lower()
-    for pat in _BLOCKED_INGEST_PATTERNS:
-        if pat in normalized:
-            raise HTTPException(status_code=403, detail=f"Blocked sensitive path pattern: {pat}")
+    if not raw_path.strip():
+        raise HTTPException(status_code=400, detail="Ingest path must not be empty.")
+    if "\x00" in raw_path:
+        raise HTTPException(status_code=403, detail="Ingest path contains invalid null byte.")
+    _check_sensitive_path(raw_path)
 
     root = allowed_root.resolve()
     p = Path(raw_path).expanduser()
     target = p.resolve() if p.is_absolute() else (root / p).resolve()
     try:
-        target.relative_to(root)
+        rel = target.relative_to(root)
     except ValueError as exc:
         raise HTTPException(
             status_code=403,
             detail="Ingest path escapes allowed root directory.",
         ) from exc
+    _check_sensitive_path(rel.as_posix())
     return target
 
 
@@ -154,7 +170,7 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
         api_key=cfg.api_key,
         rate_limit_rpm=cfg.rate_limit_rpm,
     )
-    allow_creds = "*" not in cfg.cors_origins
+    allow_creds = bool(cfg.cors_origins) and all("*" not in origin for origin in cfg.cors_origins)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
@@ -185,7 +201,7 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
         if cfg.redact_pii_enabled:
             clean_q, pii_hits = redact_pii(req.query)
             if pii_hits:
-                metrics_reg.pii_redactions_total += len(pii_hits)
+                metrics_reg.inc_pii_redactions(len(pii_hits))
         resp = await active_pipeline.answer(
             query=clean_q,
             strategy=req.strategy,
@@ -204,7 +220,7 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
         if cfg.redact_pii_enabled:
             clean_q, pii_hits = redact_pii(req.query)
             if pii_hits:
-                metrics_reg.pii_redactions_total += len(pii_hits)
+                metrics_reg.inc_pii_redactions(len(pii_hits))
 
         async def _events() -> Any:
             async for evt in active_pipeline.stream_answer(
@@ -224,15 +240,25 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     async def crag_endpoint(req: RagQueryRequest) -> CRAGTrace:
         active_index: HybridRagIndex = state["index"]
         active_pipeline: GroundedRagPipeline = state["pipeline"]
+        clean_q = req.query
+        if cfg.redact_pii_enabled:
+            clean_q, pii_hits = redact_pii(req.query)
+            if pii_hits:
+                metrics_reg.inc_pii_redactions(len(pii_hits))
         agent = CorrectiveRagAgent(index=active_index, pipeline=active_pipeline)
-        trace = await agent.run(query=req.query, top_k=req.top_k)
+        trace = await agent.run(query=clean_q, top_k=req.top_k)
         store.log_query(trace.response)
         return trace
 
     @app.post("/api/ingest")
     async def ingest_endpoint(req: IngestRequest) -> dict[str, Any]:
         safe_target = _confine_ingest_path(req.path, ingest_root)
-        new_docs = ingest_path(safe_target)
+        try:
+            new_docs = ingest_path(safe_target, allowed_root=ingest_root)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         fresh_chunks = chunk_documents(new_docs, strategy=req.chunking)
         active_index: HybridRagIndex = state["index"]
         added = active_index.add_documents(fresh_chunks)
@@ -249,16 +275,51 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     async def upload_multimodal(file: UploadFile) -> dict[str, Any]:
         import tempfile
 
-        raw_name = file.filename or "upload.txt"
-        if ".." in raw_name or "/" in raw_name or "\\" in raw_name:
+        raw_name = (file.filename or "upload.txt").strip()
+        decoded_name = unquote(raw_name)
+        for candidate in (raw_name, decoded_name):
+            if (
+                "\x00" in candidate
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate)
+                or ".." in candidate
+                or "/" in candidate
+                or "\\" in candidate
+                or ":" in candidate
+            ):
+                raise HTTPException(
+                    status_code=403, detail="Upload filename contains invalid path traversal."
+                )
+        safe_name = Path(raw_name).name
+        if not safe_name or safe_name in {".", ".."} or Path(raw_name).is_absolute():
             raise HTTPException(
                 status_code=403, detail="Upload filename contains invalid path traversal."
             )
-        suffix = Path(raw_name).suffix.lower()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(await file.read())
-            tmp_path = Path(tmp.name)
+        suffix = Path(safe_name).suffix.lower()
+        if suffix not in ALLOWED_UPLOAD_SUFFIXES:
+            allowed_list = ", ".join(sorted(ALLOWED_UPLOAD_SUFFIXES))
+            raise HTTPException(
+                status_code=415,
+                detail=f"Unsupported upload extension '{suffix}'. Allowed: {allowed_list}",
+            )
+
+        tmp_path: Path | None = None
+        total_bytes = 0
         try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp_path = Path(tmp.name)
+                while True:
+                    chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > cfg.max_upload_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=(
+                                f"Upload exceeds max size limit ({cfg.max_upload_bytes} bytes)."
+                            ),
+                        )
+                    tmp.write(chunk)
             if suffix in {".png", ".jpg", ".jpeg"}:
                 doc = await ingest_image_document(tmp_path, vision_api_key=cfg.openai_api_key)
                 new_docs = [doc]
@@ -275,12 +336,13 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
                 index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
             )
             return {
-                "filename": file.filename,
+                "filename": safe_name,
                 "ingested_docs": len(new_docs),
                 "total_chunks": len(new_chunks),
             }
         finally:
-            tmp_path.unlink(missing_ok=True)
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
     @app.get("/api/cache/stats")
     async def cache_stats() -> dict[str, float | int]:
