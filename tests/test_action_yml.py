@@ -104,6 +104,7 @@ def test_action_yml_embedded_fail_and_sanitizes_newlines(tmp_path: Path) -> None
     assert outputs["min_dataset_ndcg"] == "0.5134"
     assert outputs["violations"] == "nfcorpus passed=true"
     assert "**FAIL**" in summary
+    assert "- nfcorpus passed=true" in summary
 
 
 def test_action_yml_embedded_empty_datasets(tmp_path: Path) -> None:

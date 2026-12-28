@@ -90,9 +90,9 @@ runs:
             summ.write(f"- **Floor (`min_ndcg_threshold`):** `{data.get('min_ndcg_threshold', os.environ['MIN_NDCG'])}`\n")
             for ds, score in sorted(checked.items()):
                 summ.write(f"- **`{ds}` best nDCG@10:** `{score:.4f}`\n")
-            if violations:
+            if safe_violations:
                 summ.write("\n**Violations:**\n")
-                for v in violations:
+                for v in safe_violations:
                     summ.write(f"- {v}\n")
         PY
         exit "${RC}"

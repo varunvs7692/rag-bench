@@ -31,6 +31,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Cache BeIR datasets
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/rag-bench
+          key: ${{ runner.os }}-rag-bench-beir-${{ hashFiles('src/rag_bench/beir_multi.py', 'src/rag_bench/beir_scifact.py') }}
+          restore-keys: |
+            ${{ runner.os }}-rag-bench-beir-
       - name: Run RAG Bench Eval Gate action
         id: dogfood
         uses: ./
