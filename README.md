@@ -136,6 +136,22 @@ python -m rag_bench.cli query "How do I index a skewed Postgres jobs table?"
 python -m rag_bench.cli serve --port 8001
 ```
 
+### Reusable GitHub Action Eval Gate ([`action.yml`](action.yml))
+Fail any PR if retrieval quality drops below your `nDCG@10` floor on BeIR datasets:
+
+```yaml
+jobs:
+  rag-eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: varunvs7692/rag-bench@main
+        with:
+          min-ndcg: '0.50'
+          corpus-limit: '400'
+          query-limit: '25'
+```
+
 ### Live LLM Mode (Optional)
 ```bash
 set RAG_PROVIDER=openai
