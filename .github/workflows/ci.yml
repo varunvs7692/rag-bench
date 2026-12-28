@@ -26,3 +26,26 @@ jobs:
         run: pytest -m "not slow" -q --cov=rag_bench --cov-report=term-missing
       - name: Run 7-arm RAG benchmark
         run: ragbench eval
+
+  dogfood-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run RAG Bench Eval Gate action
+        id: dogfood
+        uses: ./
+        with:
+          min-ndcg: '0.50'
+          corpus-limit: '400'
+          query-limit: '25'
+      - name: Assert action outputs
+        shell: bash
+        env:
+          PASSED: ${{ steps.dogfood.outputs.passed }}
+          MIN_NDCG_OUT: ${{ steps.dogfood.outputs.min-dataset-ndcg }}
+          VIOLATIONS: ${{ steps.dogfood.outputs.violations }}
+        run: |
+          echo "passed=${PASSED} min-dataset-ndcg=${MIN_NDCG_OUT} violations=${VIOLATIONS}"
+          test "${PASSED}" = "true"
+          test -z "${VIOLATIONS}"
+          python -c "import os; assert float(os.environ['MIN_NDCG_OUT']) >= 0.50"
