@@ -300,6 +300,117 @@ class HybridRagIndex:
         fused.sort(key=lambda x: -x.score)
         return fused[:top_k]
 
+    def _rank_indices(self, scores: list[float]) -> list[int]:
+        return sorted(range(len(self.chunks)), key=lambda i: (-scores[i], self.chunks[i].chunk_id))
+
+    def _compute_rrf_scores(
+        self,
+        bm25: list[float],
+        dense: list[float],
+        *,
+        graph_query: str | None = None,
+        rrf_k: float = 60.0,
+    ) -> dict[int, float]:
+        n = len(self.chunks)
+        bm25_rank = {idx: r + 1 for r, idx in enumerate(self._rank_indices(bm25))}
+        dense_rank = {idx: r + 1 for r, idx in enumerate(self._rank_indices(dense))}
+        if graph_query is not None:
+            graph_map = self.knowledge_graph.score_chunks(graph_query)
+            graph_scores = [graph_map.get(self.chunks[i].chunk_id, 0.0) for i in range(n)]
+            graph_rank = {idx: r + 1 for r, idx in enumerate(self._rank_indices(graph_scores))}
+            return {
+                i: (1.0 / (rrf_k + bm25_rank[i]))
+                + (1.0 / (rrf_k + dense_rank[i]))
+                + (0.8 / (rrf_k + graph_rank[i]))
+                for i in range(n)
+            }
+        return {
+            i: (1.0 / (rrf_k + bm25_rank[i])) + (1.0 / (rrf_k + dense_rank[i]))
+            for i in range(n)
+        }
+
+    def _retrieve_neural_colbert(
+        self,
+        *,
+        query: str,
+        bm25: list[float],
+        dense: list[float],
+        top_k: int,
+    ) -> list[RetrievedChunk]:
+        from rag_bench.neural_models import HuggingFaceBiEncoder, NeuralColBERTEncoder
+
+        if self._neural_colbert is None:
+            shared_bi = (
+                self.embedder if isinstance(self.embedder, HuggingFaceBiEncoder) else None
+            )
+            self._neural_colbert = NeuralColBERTEncoder(bi_encoder=shared_bi)
+        nc_enc = self._neural_colbert
+        assert isinstance(nc_enc, NeuralColBERTEncoder)
+
+        rrf = self._compute_rrf_scores(bm25, dense)
+        pool = sorted(range(len(self.chunks)), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
+            : max(top_k * 4, 40)
+        ]
+        maxsim_map = nc_enc.score_candidates(query, pool, [ch.text for ch in self.chunks])
+        max_ms = max(list(maxsim_map.values()) + [1e-6])
+        max_bm25 = max([bm25[i] for i in pool] + [1e-6])
+        scored_nc = sorted(
+            pool,
+            key=lambda i: (
+                -(
+                    0.55 * (maxsim_map[i] / max_ms)
+                    + 0.25 * (bm25[i] / max_bm25)
+                    + 0.20 * max(0.0, dense[i])
+                )
+            ),
+        )
+        return [
+            RetrievedChunk(
+                chunk=self.chunks[i],
+                score=round(maxsim_map[i], 4),
+                bm25_score=round(bm25[i], 4),
+                dense_score=round(dense[i], 4),
+                rerank_score=round(maxsim_map[i], 4),
+            )
+            for i in scored_nc[:top_k]
+        ]
+
+    def _retrieve_rrf_or_rerank(
+        self,
+        *,
+        query: str,
+        q_tokens: list[str],
+        strategy: RetrievalStrategy,
+        bm25: list[float],
+        dense: list[float],
+        top_k: int,
+    ) -> list[RetrievedChunk]:
+        graph_q = query if strategy == RetrievalStrategy.GRAPH_HYBRID_RRF else None
+        rrf_scores = self._compute_rrf_scores(bm25, dense, graph_query=graph_q)
+        order = sorted(
+            range(len(self.chunks)), key=lambda i: (-rrf_scores[i], self.chunks[i].chunk_id)
+        )
+        if strategy == RetrievalStrategy.HYBRID_RRF:
+            return [
+                RetrievedChunk(
+                    chunk=self.chunks[i],
+                    score=round(rrf_scores[i], 5),
+                    bm25_score=round(bm25[i], 4),
+                    dense_score=round(dense[i], 4),
+                )
+                for i in order[:top_k]
+            ]
+        candidate_pool = order[: max(top_k * 3, 15)]
+        return self._cross_term_rerank(
+            query=query,
+            query_tokens=q_tokens,
+            candidates=candidate_pool,
+            rrf_scores=rrf_scores,
+            bm25_scores=bm25,
+            dense_scores=dense,
+            top_k=top_k,
+        )
+
     def retrieve(
         self,
         query: str,
@@ -313,10 +424,9 @@ class HybridRagIndex:
         q_tokens = tokenize(query)
         bm25 = self._bm25_scores(q_tokens)
         dense = self._dense_scores(query)
-        n = len(self.chunks)
 
         if strategy == RetrievalStrategy.BM25:
-            order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
+            order = self._rank_indices(bm25)
             return [
                 RetrievedChunk(
                     chunk=self.chunks[i],
@@ -327,7 +437,7 @@ class HybridRagIndex:
             ]
 
         if strategy == RetrievalStrategy.DENSE:
-            order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
+            order = self._rank_indices(dense)
             return [
                 RetrievedChunk(
                     chunk=self.chunks[i],
@@ -339,7 +449,7 @@ class HybridRagIndex:
 
         if strategy == RetrievalStrategy.COLBERT_MAXSIM:
             colbert = self.colbert_scorer.score_all(query)
-            order = sorted(range(n), key=lambda i: (-colbert[i], self.chunks[i].chunk_id))
+            order = self._rank_indices(colbert)
             return [
                 RetrievedChunk(
                     chunk=self.chunks[i],
@@ -352,47 +462,9 @@ class HybridRagIndex:
             ]
 
         if strategy == RetrievalStrategy.NEURAL_COLBERT_MAXSIM:
-            from rag_bench.neural_models import HuggingFaceBiEncoder, NeuralColBERTEncoder
-
-            if self._neural_colbert is None:
-                shared_bi = (
-                    self.embedder if isinstance(self.embedder, HuggingFaceBiEncoder) else None
-                )
-                self._neural_colbert = NeuralColBERTEncoder(bi_encoder=shared_bi)
-            nc_enc = self._neural_colbert
-            assert isinstance(nc_enc, NeuralColBERTEncoder)
-
-            bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
-            dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
-            bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
-            dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
-            rrf = {i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)}
-            pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
-                : max(top_k * 4, 40)
-            ]
-            maxsim_map = nc_enc.score_candidates(query, pool, [ch.text for ch in self.chunks])
-            max_ms = max(list(maxsim_map.values()) + [1e-6])
-            max_bm25 = max([bm25[i] for i in pool] + [1e-6])
-            scored_nc = sorted(
-                pool,
-                key=lambda i: (
-                    -(
-                        0.55 * (maxsim_map[i] / max_ms)
-                        + 0.25 * (bm25[i] / max_bm25)
-                        + 0.20 * max(0.0, dense[i])
-                    )
-                ),
+            return self._retrieve_neural_colbert(
+                query=query, bm25=bm25, dense=dense, top_k=top_k
             )
-            return [
-                RetrievedChunk(
-                    chunk=self.chunks[i],
-                    score=round(maxsim_map[i], 4),
-                    bm25_score=round(bm25[i], 4),
-                    dense_score=round(dense[i], 4),
-                    rerank_score=round(maxsim_map[i], 4),
-                )
-                for i in scored_nc[:top_k]
-            ]
 
         if strategy in (
             RetrievalStrategy.NEURAL_BGE_CROSSENCODER,
@@ -413,51 +485,12 @@ class HybridRagIndex:
                 top_k=top_k,
             )
 
-        bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
-        dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
-        bm25_rank = {idx: r + 1 for r, idx in enumerate(bm25_order)}
-        dense_rank = {idx: r + 1 for r, idx in enumerate(dense_order)}
-
-        rrf_k = 60.0
-        if strategy == RetrievalStrategy.GRAPH_HYBRID_RRF:
-            graph_map = self.knowledge_graph.score_chunks(query)
-            graph_scores = [graph_map.get(self.chunks[i].chunk_id, 0.0) for i in range(n)]
-            graph_order = sorted(
-                range(n), key=lambda i: (-graph_scores[i], self.chunks[i].chunk_id)
-            )
-            graph_rank = {idx: r + 1 for r, idx in enumerate(graph_order)}
-            rrf_scores = {
-                i: (1.0 / (rrf_k + bm25_rank[i]))
-                + (1.0 / (rrf_k + dense_rank[i]))
-                + (0.8 / (rrf_k + graph_rank[i]))
-                for i in range(n)
-            }
-        else:
-            rrf_scores = {
-                i: (1.0 / (rrf_k + bm25_rank[i])) + (1.0 / (rrf_k + dense_rank[i]))
-                for i in range(n)
-            }
-        order = sorted(range(n), key=lambda i: (-rrf_scores[i], self.chunks[i].chunk_id))
-
-        if strategy == RetrievalStrategy.HYBRID_RRF:
-            return [
-                RetrievedChunk(
-                    chunk=self.chunks[i],
-                    score=round(rrf_scores[i], 5),
-                    bm25_score=round(bm25[i], 4),
-                    dense_score=round(dense[i], 4),
-                )
-                for i in order[:top_k]
-            ]
-
-        candidate_pool = order[: max(top_k * 3, 15)]
-        return self._cross_term_rerank(
+        return self._retrieve_rrf_or_rerank(
             query=query,
-            query_tokens=q_tokens,
-            candidates=candidate_pool,
-            rrf_scores=rrf_scores,
-            bm25_scores=bm25,
-            dense_scores=dense,
+            q_tokens=q_tokens,
+            strategy=strategy,
+            bm25=bm25,
+            dense=dense,
             top_k=top_k,
         )
 

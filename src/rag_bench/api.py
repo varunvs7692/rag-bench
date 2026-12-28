@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+from collections.abc import AsyncIterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -137,6 +139,146 @@ def _build_cache(embedder: Embedder, cfg: RagSettings) -> SemanticCache:
     )
 
 
+def _maybe_redact_pii(query: str, cfg: RagSettings, metrics_reg: RagPrometheusRegistry) -> str:
+    if not cfg.redact_pii_enabled:
+        return query
+    clean_q, pii_hits = redact_pii(query)
+    if pii_hits:
+        metrics_reg.inc_pii_redactions(len(pii_hits))
+    return clean_q
+
+
+def _validate_upload_filename(raw_filename: str | None) -> tuple[str, str]:
+    raw_name = (raw_filename or "upload.txt").strip()
+    decoded_name = unquote(raw_name)
+    for candidate in (raw_name, decoded_name):
+        if (
+            "\x00" in candidate
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate)
+            or ".." in candidate
+            or "/" in candidate
+            or "\\" in candidate
+            or ":" in candidate
+        ):
+            raise HTTPException(
+                status_code=403, detail="Upload filename contains invalid path traversal."
+            )
+    safe_name = Path(raw_name).name
+    if not safe_name or safe_name in {".", ".."} or Path(raw_name).is_absolute():
+        raise HTTPException(
+            status_code=403, detail="Upload filename contains invalid path traversal."
+        )
+    suffix = Path(safe_name).suffix.lower()
+    if suffix not in ALLOWED_UPLOAD_SUFFIXES:
+        allowed_list = ", ".join(sorted(ALLOWED_UPLOAD_SUFFIXES))
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported upload extension '{suffix}'. Allowed: {allowed_list}",
+        )
+    return safe_name, suffix
+
+
+async def _write_upload_to_temp(file: UploadFile, suffix: str, max_upload_bytes: int) -> Path:
+    tmp_path: Path | None = None
+    total_bytes = 0
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp_path = Path(tmp.name)
+            while True:
+                chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_upload_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Upload exceeds max size limit ({max_upload_bytes} bytes).",
+                    )
+                tmp.write(chunk)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path
+
+
+async def _process_upload(
+    file: UploadFile,
+    cfg: RagSettings,
+    store: RagSqliteStore,
+    state: dict[str, Any],
+) -> dict[str, Any]:
+    safe_name, suffix = _validate_upload_filename(file.filename)
+    tmp_path = await _write_upload_to_temp(file, suffix, cfg.max_upload_bytes)
+    try:
+        if suffix in {".png", ".jpg", ".jpeg"}:
+            doc = await ingest_image_document(tmp_path, vision_api_key=cfg.openai_api_key)
+            new_docs = [doc]
+        else:
+            new_docs = ingest_path(tmp_path)
+        merged_docs = [*state["docs"], *new_docs]
+        new_chunks = chunk_documents(merged_docs, strategy=ChunkingStrategy.MARKDOWN)
+        store.save_corpus(new_docs, new_chunks)
+        new_index = HybridRagIndex(new_chunks, embedder=_build_embedder(cfg))
+        state["docs"] = merged_docs
+        state["chunks"] = new_chunks
+        state["index"] = new_index
+        state["pipeline"] = GroundedRagPipeline(
+            index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
+        )
+        return {
+            "filename": safe_name,
+            "ingested_docs": len(new_docs),
+            "total_chunks": len(new_chunks),
+        }
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _ingest_path_request(
+    req: IngestRequest,
+    ingest_root: Path,
+    store: RagSqliteStore,
+    state: dict[str, Any],
+) -> dict[str, Any]:
+    safe_target = _confine_ingest_path(req.path, ingest_root)
+    try:
+        new_docs = ingest_path(safe_target, allowed_root=ingest_root)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    fresh_chunks = chunk_documents(new_docs, strategy=req.chunking)
+    active_index: HybridRagIndex = state["index"]
+    added = active_index.add_documents(fresh_chunks)
+    store.save_corpus(new_docs, fresh_chunks)
+    state["docs"] = [*state["docs"], *new_docs]
+    state["chunks"] = active_index.chunks
+    return {
+        "ingested_docs": len(new_docs),
+        "incremental_chunks_added": added,
+        "total_chunks": len(active_index.chunks),
+    }
+
+
+async def _stream_query_events(
+    active_pipeline: GroundedRagPipeline,
+    store: RagSqliteStore,
+    req: RagQueryRequest,
+    clean_q: str,
+) -> AsyncIterator[dict[str, str]]:
+    async for evt in active_pipeline.stream_answer(
+        query=clean_q,
+        strategy=req.strategy,
+        top_k=req.top_k,
+        use_cache=req.use_cache,
+        use_local_llm=req.use_local_llm,
+    ):
+        if evt.get("stage") == "complete" and "response" in evt:
+            store.log_query(QueryResponse.model_validate(evt["response"]))
+        yield {"event": str(evt["stage"]), "data": json.dumps(evt)}
+
+
 def create_app(settings: RagSettings | None = None) -> FastAPI:
     """Create configured FastAPI app with pre-indexed Markdown knowledge corpus."""
     cfg = settings or get_settings()
@@ -197,11 +339,7 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     @app.post("/api/query", response_model=QueryResponse)
     async def query_endpoint(req: RagQueryRequest) -> QueryResponse:
         active_pipeline: GroundedRagPipeline = state["pipeline"]
-        clean_q = req.query
-        if cfg.redact_pii_enabled:
-            clean_q, pii_hits = redact_pii(req.query)
-            if pii_hits:
-                metrics_reg.inc_pii_redactions(len(pii_hits))
+        clean_q = _maybe_redact_pii(req.query, cfg, metrics_reg)
         resp = await active_pipeline.answer(
             query=clean_q,
             strategy=req.strategy,
@@ -216,35 +354,14 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     @app.post("/api/query/stream")
     async def query_stream_endpoint(req: RagQueryRequest) -> EventSourceResponse:
         active_pipeline: GroundedRagPipeline = state["pipeline"]
-        clean_q = req.query
-        if cfg.redact_pii_enabled:
-            clean_q, pii_hits = redact_pii(req.query)
-            if pii_hits:
-                metrics_reg.inc_pii_redactions(len(pii_hits))
-
-        async def _events() -> Any:
-            async for evt in active_pipeline.stream_answer(
-                query=clean_q,
-                strategy=req.strategy,
-                top_k=req.top_k,
-                use_cache=req.use_cache,
-                use_local_llm=req.use_local_llm,
-            ):
-                if evt.get("stage") == "complete" and "response" in evt:
-                    store.log_query(QueryResponse.model_validate(evt["response"]))
-                yield {"event": str(evt["stage"]), "data": json.dumps(evt)}
-
-        return EventSourceResponse(_events())
+        clean_q = _maybe_redact_pii(req.query, cfg, metrics_reg)
+        return EventSourceResponse(_stream_query_events(active_pipeline, store, req, clean_q))
 
     @app.post("/api/crag", response_model=CRAGTrace)
     async def crag_endpoint(req: RagQueryRequest) -> CRAGTrace:
         active_index: HybridRagIndex = state["index"]
         active_pipeline: GroundedRagPipeline = state["pipeline"]
-        clean_q = req.query
-        if cfg.redact_pii_enabled:
-            clean_q, pii_hits = redact_pii(req.query)
-            if pii_hits:
-                metrics_reg.inc_pii_redactions(len(pii_hits))
+        clean_q = _maybe_redact_pii(req.query, cfg, metrics_reg)
         agent = CorrectiveRagAgent(index=active_index, pipeline=active_pipeline)
         trace = await agent.run(query=clean_q, top_k=req.top_k)
         store.log_query(trace.response)
@@ -252,97 +369,11 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
 
     @app.post("/api/ingest")
     async def ingest_endpoint(req: IngestRequest) -> dict[str, Any]:
-        safe_target = _confine_ingest_path(req.path, ingest_root)
-        try:
-            new_docs = ingest_path(safe_target, allowed_root=ingest_root)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        fresh_chunks = chunk_documents(new_docs, strategy=req.chunking)
-        active_index: HybridRagIndex = state["index"]
-        added = active_index.add_documents(fresh_chunks)
-        store.save_corpus(new_docs, fresh_chunks)
-        state["docs"] = [*state["docs"], *new_docs]
-        state["chunks"] = active_index.chunks
-        return {
-            "ingested_docs": len(new_docs),
-            "incremental_chunks_added": added,
-            "total_chunks": len(active_index.chunks),
-        }
+        return _ingest_path_request(req, ingest_root, store, state)
 
     @app.post("/api/ingest/upload")
     async def upload_multimodal(file: UploadFile) -> dict[str, Any]:
-        import tempfile
-
-        raw_name = (file.filename or "upload.txt").strip()
-        decoded_name = unquote(raw_name)
-        for candidate in (raw_name, decoded_name):
-            if (
-                "\x00" in candidate
-                or any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate)
-                or ".." in candidate
-                or "/" in candidate
-                or "\\" in candidate
-                or ":" in candidate
-            ):
-                raise HTTPException(
-                    status_code=403, detail="Upload filename contains invalid path traversal."
-                )
-        safe_name = Path(raw_name).name
-        if not safe_name or safe_name in {".", ".."} or Path(raw_name).is_absolute():
-            raise HTTPException(
-                status_code=403, detail="Upload filename contains invalid path traversal."
-            )
-        suffix = Path(safe_name).suffix.lower()
-        if suffix not in ALLOWED_UPLOAD_SUFFIXES:
-            allowed_list = ", ".join(sorted(ALLOWED_UPLOAD_SUFFIXES))
-            raise HTTPException(
-                status_code=415,
-                detail=f"Unsupported upload extension '{suffix}'. Allowed: {allowed_list}",
-            )
-
-        tmp_path: Path | None = None
-        total_bytes = 0
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                tmp_path = Path(tmp.name)
-                while True:
-                    chunk = await file.read(_UPLOAD_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    total_bytes += len(chunk)
-                    if total_bytes > cfg.max_upload_bytes:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=(
-                                f"Upload exceeds max size limit ({cfg.max_upload_bytes} bytes)."
-                            ),
-                        )
-                    tmp.write(chunk)
-            if suffix in {".png", ".jpg", ".jpeg"}:
-                doc = await ingest_image_document(tmp_path, vision_api_key=cfg.openai_api_key)
-                new_docs = [doc]
-            else:
-                new_docs = ingest_path(tmp_path)
-            merged_docs = [*state["docs"], *new_docs]
-            new_chunks = chunk_documents(merged_docs, strategy=ChunkingStrategy.MARKDOWN)
-            store.save_corpus(new_docs, new_chunks)
-            new_index = HybridRagIndex(new_chunks, embedder=_build_embedder(cfg))
-            state["docs"] = merged_docs
-            state["chunks"] = new_chunks
-            state["index"] = new_index
-            state["pipeline"] = GroundedRagPipeline(
-                index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
-            )
-            return {
-                "filename": safe_name,
-                "ingested_docs": len(new_docs),
-                "total_chunks": len(new_chunks),
-            }
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+        return await _process_upload(file, cfg, store, state)
 
     @app.get("/api/cache/stats")
     async def cache_stats() -> dict[str, float | int]:

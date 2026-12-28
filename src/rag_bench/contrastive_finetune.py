@@ -91,6 +91,26 @@ class ContrastiveAblationReport(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+def _select_negative_doc(
+    query: str,
+    rel_ids: set[str],
+    corpus_docs: list[Document],
+    docs_by_id: dict[str, Document],
+    bm25_idx: HybridRagIndex | None,
+    rng: random.Random,
+) -> Document | None:
+    if bm25_idx is not None:
+        hits = bm25_idx.retrieve(query, strategy=RetrievalStrategy.BM25, top_k=15)
+        for hit in hits:
+            if hit.chunk.doc_id not in rel_ids and hit.chunk.doc_id in docs_by_id:
+                return docs_by_id[hit.chunk.doc_id]
+    else:
+        candidates = [d for d in corpus_docs if d.doc_id not in rel_ids]
+        if candidates:
+            return rng.choice(candidates)
+    return next((d for d in corpus_docs if d.doc_id not in rel_ids), None)
+
+
 def mine_bm25_hard_negatives(
     train_queries: list[EvalQuery],
     corpus_docs: list[Document],
@@ -117,19 +137,9 @@ def mine_bm25_hard_negatives(
         if gold_doc is None:
             continue
 
-        hard_neg_doc: Document | None = None
-        if bm25_idx is not None:
-            hits = bm25_idx.retrieve(q.query, strategy=RetrievalStrategy.BM25, top_k=15)
-            for hit in hits:
-                if hit.chunk.doc_id not in rel_ids and hit.chunk.doc_id in docs_by_id:
-                    hard_neg_doc = docs_by_id[hit.chunk.doc_id]
-                    break
-        else:
-            candidates = [d for d in corpus_docs if d.doc_id not in rel_ids]
-            if candidates:
-                hard_neg_doc = rng.choice(candidates)
-        if hard_neg_doc is None:
-            hard_neg_doc = next((d for d in corpus_docs if d.doc_id not in rel_ids), None)
+        hard_neg_doc = _select_negative_doc(
+            q.query, rel_ids, corpus_docs, docs_by_id, bm25_idx, rng
+        )
         if hard_neg_doc is None:
             continue
 
@@ -161,6 +171,66 @@ def _encode_cls_normalized(
     )
     out = model(**encoded).last_hidden_state[:, 0, :]
     return F.normalize(out, p=2, dim=-1)
+
+
+def _select_trainable_params(model: Any) -> list[Any]:
+    for name, param in model.named_parameters():
+        # Unfreeze top 2 BERT layers + pooler to preserve general semantics & fit CPU budget
+        is_top = (
+            "encoder.layer.4." in name
+            or "encoder.layer.5." in name
+            or "pooler." in name
+        )
+        param.requires_grad = is_top
+    return [p for p in model.parameters() if p.requires_grad]
+
+
+def _train_contrastive_epoch_loop(
+    model: Any,
+    tokenizer: Any,
+    triples: list[HardNegativeTriple],
+    *,
+    epochs: int,
+    batch_size: int,
+    lr: float,
+    temperature: float,
+) -> tuple[list[float], int, int, float]:
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable = _select_trainable_params(model)
+    trainable_params = sum(p.numel() for p in trainable)
+    optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=0.01)
+
+    query_prefix = "Represent this sentence for searching relevant passages: "
+    losses: list[float] = []
+    t0 = time.perf_counter()
+    model.train()
+    for _epoch in range(epochs):
+        perm = torch.randperm(len(triples)).tolist()
+        for start in range(0, len(perm), batch_size):
+            batch_idx = perm[start : start + batch_size]
+            if len(batch_idx) < 2:
+                continue
+            q_texts = [f"{query_prefix}{triples[i].query}" for i in batch_idx]
+            pos_texts = [triples[i].positive_text for i in batch_idx]
+            neg_texts = [triples[i].hard_negative_text for i in batch_idx]
+
+            q_emb = _encode_cls_normalized(model, tokenizer, q_texts, max_length=96)
+            pos_emb = _encode_cls_normalized(model, tokenizer, pos_texts, max_length=160)
+            neg_emb = _encode_cls_normalized(model, tokenizer, neg_texts, max_length=160)
+
+            keys = torch.cat([pos_emb, neg_emb], dim=0)  # [2B, H]
+            logits = torch.matmul(q_emb, keys.T) / temperature  # [B, 2B]
+            targets = torch.arange(len(batch_idx), dtype=torch.long)
+            loss = F.cross_entropy(logits, targets)
+
+            optimizer.zero_grad()
+            loss.backward()  # type: ignore[no-untyped-call]
+            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+            optimizer.step()
+            losses.append(float(loss.item()))
+
+    train_sec = round(time.perf_counter() - t0, 2)
+    return losses, trainable_params, total_params, train_sec
 
 
 def finetune_bge_contrastive(
@@ -237,50 +307,15 @@ def finetune_bge_contrastive(
     # 3. Train top transformer blocks + pooler with InfoNCE + BM25 hard negatives
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     model = AutoModel.from_pretrained(model_name)
-    total_params = sum(p.numel() for p in model.parameters())
-    for name, param in model.named_parameters():
-        # Unfreeze top 2 BERT layers + pooler to preserve general semantics & fit CPU budget
-        is_top = (
-            "encoder.layer.4." in name
-            or "encoder.layer.5." in name
-            or "pooler." in name
-        )
-        param.requires_grad = is_top
-
-    trainable = [p for p in model.parameters() if p.requires_grad]
-    trainable_params = sum(p.numel() for p in trainable)
-    optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=0.01)
-
-    query_prefix = "Represent this sentence for searching relevant passages: "
-    losses: list[float] = []
-    t0 = time.perf_counter()
-    model.train()
-    for _epoch in range(epochs):
-        perm = torch.randperm(len(triples)).tolist()
-        for start in range(0, len(perm), batch_size):
-            batch_idx = perm[start : start + batch_size]
-            if len(batch_idx) < 2:
-                continue
-            q_texts = [f"{query_prefix}{triples[i].query}" for i in batch_idx]
-            pos_texts = [triples[i].positive_text for i in batch_idx]
-            neg_texts = [triples[i].hard_negative_text for i in batch_idx]
-
-            q_emb = _encode_cls_normalized(model, tokenizer, q_texts, max_length=96)
-            pos_emb = _encode_cls_normalized(model, tokenizer, pos_texts, max_length=160)
-            neg_emb = _encode_cls_normalized(model, tokenizer, neg_texts, max_length=160)
-
-            keys = torch.cat([pos_emb, neg_emb], dim=0)  # [2B, H]
-            logits = torch.matmul(q_emb, keys.T) / temperature  # [B, 2B]
-            targets = torch.arange(len(batch_idx), dtype=torch.long)
-            loss = F.cross_entropy(logits, targets)
-
-            optimizer.zero_grad()
-            loss.backward()  # type: ignore[no-untyped-call]
-            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
-            optimizer.step()
-            losses.append(float(loss.item()))
-
-    train_sec = round(time.perf_counter() - t0, 2)
+    losses, trainable_params, total_params, train_sec = _train_contrastive_epoch_loop(
+        model,
+        tokenizer,
+        triples,
+        epochs=epochs,
+        batch_size=batch_size,
+        lr=lr,
+        temperature=temperature,
+    )
     model.eval()
     model.save_pretrained(save_dir)
     tokenizer.save_pretrained(save_dir)

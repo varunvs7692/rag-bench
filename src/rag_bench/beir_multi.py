@@ -10,7 +10,13 @@ from pathlib import Path
 import numpy as np
 from pydantic import BaseModel, Field
 
-from rag_bench.beir_scifact import _download_if_missing, _ndcg_at_k
+from rag_bench.beir_scifact import (
+    _download_if_missing,
+    _ndcg_at_k,
+    _parse_beir_corpus,
+    _parse_beir_qrels,
+    _parse_beir_queries,
+)
 from rag_bench.contextual import build_contextual_chunks
 from rag_bench.models import Chunk, ChunkingStrategy, Document, EvalQuery, RetrievalStrategy
 from rag_bench.neural_models import HuggingFaceBiEncoder
@@ -74,69 +80,17 @@ def load_beir_dataset(
     _download_if_missing(f"{base_url}/queries.jsonl", queries_path)
     _download_if_missing(f"{base_url}/qrels/{split}.tsv", qrels_path)
 
-    qrels: dict[str, list[str]] = {}
-    for idx, line in enumerate(qrels_path.read_text(encoding="utf-8").splitlines()):
-        if idx == 0 and line.startswith("query-id"):
-            continue
-        parts = line.strip().split("\t")
-        if len(parts) >= 3 and float(parts[2]) > 0:
-            qid, cid = str(parts[0]), str(parts[1])
-            qrels.setdefault(qid, [])
-            if cid not in qrels[qid]:
-                qrels[qid].append(cid)
-
-    queries_map: dict[str, str] = {}
-    for raw in queries_path.read_text(encoding="utf-8").splitlines():
-        if not raw.strip():
-            continue
-        row = json.loads(raw)
-        qid = str(row["_id"])
-        if qid in qrels:
-            queries_map[qid] = str(row["text"])
-
-    eval_queries: list[EvalQuery] = []
-    required_gold_ids: set[str] = set()
-    items = list(queries_map.items())
-    if query_limit > 0:
-        items = items[:query_limit]
-    for qid, text in items:
-        rel = qrels[qid]
-        required_gold_ids.update(rel)
-        eval_queries.append(
-            EvalQuery(
-                query_id=qid,
-                query=text,
-                relevant_doc_ids=rel,
-                answerable=True,
-                category=f"beir/{key}/{split}",
-            )
-        )
-
-    gold_docs: list[Document] = []
-    distractor_docs: list[Document] = []
-    for raw in corpus_path.read_text(encoding="utf-8").splitlines():
-        if not raw.strip():
-            continue
-        row = json.loads(raw)
-        cid = str(row["_id"])
-        title = str(row.get("title", "")).strip() or f"{key}#{cid}"
-        text = str(row.get("text", "")).strip()
-        doc = Document(
-            doc_id=cid,
-            title=title,
-            content=f"# {title}\n\n{text}",
-            source=f"beir/{key}",
-        )
-        if cid in required_gold_ids:
-            gold_docs.append(doc)
-        elif corpus_limit <= 0 or len(distractor_docs) < corpus_limit:
-            distractor_docs.append(doc)
-
-    if corpus_limit <= 0:
-        docs = gold_docs + distractor_docs
-    else:
-        cap = max(0, corpus_limit - len(gold_docs))
-        docs = gold_docs + distractor_docs[:cap]
+    qrels = _parse_beir_qrels(qrels_path)
+    eval_queries, required_gold_ids = _parse_beir_queries(
+        queries_path, qrels, category=f"beir/{key}/{split}", query_limit=query_limit
+    )
+    docs = _parse_beir_corpus(
+        corpus_path,
+        title_prefix=key,
+        source=f"beir/{key}",
+        required_gold_ids=required_gold_ids,
+        corpus_limit=corpus_limit,
+    )
     return docs, eval_queries
 
 
