@@ -79,10 +79,11 @@ runs:
         checked = data.get("checked_datasets", {}) or {}
         violations = list(data.get("violations", []))
         min_score = round(min(checked.values()), 4) if checked else 0.0
+        safe_violations = [" ".join(str(v).split()) for v in violations]
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"passed={'true' if passed else 'false'}\n")
             out.write(f"min_dataset_ndcg={min_score}\n")
-            out.write(f"violations={'; '.join(violations)}\n")
+            out.write(f"violations={'; '.join(safe_violations)}\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summ:
             status = "PASS" if passed else "FAIL"
             summ.write(f"### RAG Bench Eval Gate — **{status}**\n\n")
