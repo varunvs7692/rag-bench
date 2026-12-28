@@ -1,0 +1,97 @@
+name: 'RAG Bench Eval Gate'
+description: 'Run RAG Bench retrieval regression gate (ragbench eval-gate) on BeIR datasets and fail CI if nDCG@10 drops below floor.'
+author: 'Varun Sahu'
+
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  min-ndcg:
+    description: 'Minimum allowed best nDCG@10 score.'
+    required: false
+    default: '0.50'
+  corpus-limit:
+    description: 'Documents per BeIR dataset (0 = full corpus).'
+    required: false
+    default: '400'
+  query-limit:
+    description: 'Queries per BeIR dataset (0 = all queries).'
+    required: false
+    default: '25'
+  python-version:
+    description: 'Python version used to run rag-bench.'
+    required: false
+    default: '3.11'
+
+outputs:
+  passed:
+    description: 'Whether the eval gate passed across all checked datasets (true/false).'
+    value: ${{ steps.gate.outputs.passed }}
+  min-dataset-ndcg:
+    description: 'Lowest best nDCG@10 across the checked BeIR datasets.'
+    value: ${{ steps.gate.outputs.min_dataset_ndcg }}
+  violations:
+    description: 'Semicolon-separated regression violations (empty if passed).'
+    value: ${{ steps.gate.outputs.violations }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install rag-bench
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
+          pip install --no-cache-dir "${{ github.action_path }}"
+        else
+          pip install --no-cache-dir "git+https://github.com/varunvs7692/rag-bench"
+        fi
+
+    - name: Run eval regression gate
+      id: gate
+      shell: bash
+      env:
+        MIN_NDCG: ${{ inputs.min-ndcg }}
+        CORPUS_LIMIT: ${{ inputs.corpus-limit }}
+        QUERY_LIMIT: ${{ inputs.query-limit }}
+      run: |
+        set -euo pipefail
+        set +e
+        ragbench eval-gate \
+          --min-ndcg "${MIN_NDCG}" \
+          --corpus-limit "${CORPUS_LIMIT}" \
+          --query-limit "${QUERY_LIMIT}" > "${RUNNER_TEMP}/rag_gate.json"
+        RC=$?
+        set -e
+
+        cat "${RUNNER_TEMP}/rag_gate.json"
+        python - <<'PY'
+        import json, os, pathlib
+
+        data = json.loads(pathlib.Path(os.environ["RUNNER_TEMP"], "rag_gate.json").read_text(encoding="utf-8"))
+        passed = bool(data.get("passed", False))
+        checked = data.get("checked_datasets", {}) or {}
+        violations = list(data.get("violations", []))
+        min_score = round(min(checked.values()), 4) if checked else 0.0
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            out.write(f"passed={'true' if passed else 'false'}\n")
+            out.write(f"min_dataset_ndcg={min_score}\n")
+            out.write(f"violations={'; '.join(violations)}\n")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summ:
+            status = "PASS" if passed else "FAIL"
+            summ.write(f"### RAG Bench Eval Gate — **{status}**\n\n")
+            summ.write(f"- **Floor (`min_ndcg_threshold`):** `{data.get('min_ndcg_threshold', os.environ['MIN_NDCG'])}`\n")
+            for ds, score in sorted(checked.items()):
+                summ.write(f"- **`{ds}` best nDCG@10:** `{score:.4f}`\n")
+            if violations:
+                summ.write("\n**Violations:**\n")
+                for v in violations:
+                    summ.write(f"- {v}\n")
+        PY
+        exit "${RC}"
