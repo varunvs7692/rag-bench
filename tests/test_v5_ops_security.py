@@ -5,9 +5,12 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from rag_bench import api as api_mod
 from rag_bench.api import create_app
 from rag_bench.ingest import ingest_path
 from rag_bench.models import Chunk, Document, RagSettings
@@ -313,6 +316,9 @@ def test_upload_does_not_duplicate_existing_chunks(
     assert u2.json()["total_chunks"] == expected_total
     assert len(store.load_chunks()) == expected_total
     assert client.get("/health").json()["chunks"] == expected_total
+    assert client.get("/api/research/summary").json()["indexed_chunks"] == expected_total
+    stored_ids = [c.chunk_id for c in store.load_chunks()]
+    assert len(stored_ids) == len(set(stored_ids))
     assert [c.chunk_id for c in store.load_chunks() if c.doc_id == "fixed_doc"] == [
         c.chunk_id for c in fixed_chunks
     ]
@@ -353,3 +359,113 @@ def test_upload_does_not_duplicate_existing_chunks(
     assert q_fixed.status_code == 200
     assert q_fixed.json()["abstained"] is False
     assert any(c["doc_id"] == "fixed_doc" for c in q_fixed.json()["citations"])
+
+
+def test_upload_image_atomicity_and_id_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "upload_edge.db"
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    (allowed / "fixed_doc.md").write_text(
+        "# Fixed Doc\n\nGarnet relay heartbeat fires every 15 seconds.\n",
+        encoding="utf-8",
+    )
+    recorded_calls: list[tuple[list[Document], list[Chunk]]] = []
+    orig_save_corpus = RagSqliteStore.save_corpus
+
+    def spy_save_corpus(self: RagSqliteStore, docs: list[Document], chunks: list[Chunk]) -> None:
+        recorded_calls.append((list(docs), list(chunks)))
+        orig_save_corpus(self, docs, chunks)
+
+    monkeypatch.setattr(RagSqliteStore, "save_corpus", spy_save_corpus)
+
+    app = create_app(RagSettings(db_path=str(db_path), allowed_ingest_root=str(allowed)))
+    client = TestClient(app)
+    store = RagSqliteStore(db_path)
+
+    assert (
+        client.post("/api/ingest", json={"path": "fixed_doc.md", "chunking": "fixed"}).status_code
+        == 200
+    )
+    fixed_ids = [c.chunk_id for c in store.load_chunks() if c.doc_id == "fixed_doc"]
+    assert fixed_ids
+    count_before_png = len(store.load_chunks())
+
+    # Image upload persists only the new image document and its chunks.
+    img = np.full((120, 160, 3), 255, dtype=np.uint8)
+    cv2.rectangle(img, (20, 20), (140, 100), (0, 0, 0), 2)
+    encoded_ok, png_buf = cv2.imencode(".png", img)
+    assert encoded_ok
+    recorded_calls.clear()
+    png_resp = client.post(
+        "/api/ingest/upload",
+        files={"file": ("diagram.png", png_buf.tobytes(), "image/png")},
+    )
+    assert png_resp.status_code == 200
+    assert len(recorded_calls) == 1
+    png_docs, png_chunks = recorded_calls[0]
+    assert len(png_docs) == 1 and png_docs[0].doc_id.startswith("img_")
+    assert png_chunks and {c.doc_id for c in png_chunks} == {png_docs[0].doc_id}
+    expected_after_png = count_before_png + len(png_chunks)
+    assert png_resp.json()["total_chunks"] == expected_after_png
+    assert len(store.load_chunks()) == expected_after_png
+    assert client.get("/health").json()["chunks"] == expected_after_png
+    assert client.get("/api/research/summary").json()["indexed_chunks"] == expected_after_png
+    assert [c.chunk_id for c in store.load_chunks() if c.doc_id == "fixed_doc"] == fixed_ids
+
+    # Failure while rebuilding the index must not persist orphaned rows to SQLite.
+    docs_before_fail = len(store.load_documents())
+
+    def fail_embedder(_cfg: RagSettings) -> None:
+        raise RuntimeError("embedder init failed")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(api_mod, "_build_embedder", fail_embedder)
+        with pytest.raises(RuntimeError, match="embedder init failed"):
+            client.post(
+                "/api/ingest/upload",
+                files={"file": ("fail.md", b"# Fail Doc\n\nMust not persist.\n", "text/markdown")},
+            )
+    assert len(store.load_chunks()) == expected_after_png
+    assert len(store.load_documents()) == docs_before_fail
+    assert client.get("/health").json()["chunks"] == expected_after_png
+    assert client.get("/health").json()["docs"] == docs_before_fail
+
+    # Colliding doc_id keeps in-memory counts aligned with SQLite INSERT OR REPLACE.
+    existing_doc = store.load_documents()[0]
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            api_mod,
+            "ingest_path",
+            lambda _p: [
+                Document(
+                    doc_id=existing_doc.doc_id,
+                    title=existing_doc.title,
+                    content="# Replaced\n\nObsidian quorum token overrides stale entry.\n",
+                    source="mock",
+                )
+            ],
+        )
+        collide_resp = client.post(
+            "/api/ingest/upload",
+            files={"file": ("dup.md", b"# Replaced\n\nObsidian quorum token.\n", "text/markdown")},
+        )
+    assert collide_resp.status_code == 200
+    assert collide_resp.json()["total_chunks"] == len(store.load_chunks())
+    assert client.get("/health").json()["chunks"] == len(store.load_chunks())
+    assert client.get("/health").json()["docs"] == len(store.load_documents())
+    q_replaced = client.post(
+        "/api/query",
+        json={"query": "Obsidian quorum token overrides stale entry", "use_cache": False},
+    )
+    assert q_replaced.status_code == 200
+    assert q_replaced.json()["abstained"] is False
+    assert any(c["doc_id"] == existing_doc.doc_id for c in q_replaced.json()["citations"])
+
+    # Re-ingesting the same file via /api/ingest keeps /health docs aligned with SQLite.
+    assert (
+        client.post("/api/ingest", json={"path": "fixed_doc.md", "chunking": "fixed"}).status_code
+        == 200
+    )
+    assert client.get("/health").json()["docs"] == len(store.load_documents())

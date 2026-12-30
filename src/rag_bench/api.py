@@ -28,7 +28,9 @@ from rag_bench.generator import GroundedRagPipeline
 from rag_bench.ingest import SUPPORTED_SUFFIXES, ingest_path
 from rag_bench.judge import evaluate_judge_calibration
 from rag_bench.models import (
+    Chunk,
     ChunkingStrategy,
+    Document,
     QueryResponse,
     RagSettings,
     RetrievalStrategy,
@@ -202,6 +204,18 @@ async def _write_upload_to_temp(file: UploadFile, suffix: str, max_upload_bytes:
     return tmp_path
 
 
+def _merge_docs_by_id(existing: list[Document], incoming: list[Document]) -> list[Document]:
+    merged = {doc.doc_id: doc for doc in existing}
+    merged.update({doc.doc_id: doc for doc in incoming})
+    return list(merged.values())
+
+
+def _merge_chunks_by_id(existing: list[Chunk], incoming: list[Chunk]) -> list[Chunk]:
+    merged = {ch.chunk_id: ch for ch in existing}
+    merged.update({ch.chunk_id: ch for ch in incoming})
+    return list(merged.values())
+
+
 async def _process_upload(
     file: UploadFile,
     cfg: RagSettings,
@@ -216,17 +230,18 @@ async def _process_upload(
             new_docs = [doc]
         else:
             new_docs = ingest_path(tmp_path)
-        merged_docs = [*state["docs"], *new_docs]
+        merged_docs = _merge_docs_by_id(state["docs"], new_docs)
         uploaded_chunks = chunk_documents(new_docs, strategy=ChunkingStrategy.MARKDOWN)
-        store.save_corpus(new_docs, uploaded_chunks)
-        merged_chunks = [*state["chunks"], *uploaded_chunks]
+        merged_chunks = _merge_chunks_by_id(state["chunks"], uploaded_chunks)
         new_index = HybridRagIndex(merged_chunks, embedder=_build_embedder(cfg))
+        new_pipeline = GroundedRagPipeline(
+            index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
+        )
+        store.save_corpus(new_docs, uploaded_chunks)
         state["docs"] = merged_docs
         state["chunks"] = merged_chunks
         state["index"] = new_index
-        state["pipeline"] = GroundedRagPipeline(
-            index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
-        )
+        state["pipeline"] = new_pipeline
         return {
             "filename": safe_name,
             "ingested_docs": len(new_docs),
@@ -253,7 +268,7 @@ def _ingest_path_request(
     active_index: HybridRagIndex = state["index"]
     added = active_index.add_documents(fresh_chunks)
     store.save_corpus(new_docs, fresh_chunks)
-    state["docs"] = [*state["docs"], *new_docs]
+    state["docs"] = _merge_docs_by_id(state["docs"], new_docs)
     state["chunks"] = active_index.chunks
     return {
         "ingested_docs": len(new_docs),
