@@ -266,8 +266,8 @@ def _ingest_path_request(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     fresh_chunks = chunk_documents(new_docs, strategy=req.chunking)
     active_index: HybridRagIndex = state["index"]
-    added = active_index.add_documents(fresh_chunks)
     store.save_corpus(new_docs, fresh_chunks)
+    added = active_index.add_documents(fresh_chunks)
     state["docs"] = _merge_docs_by_id(state["docs"], new_docs)
     state["chunks"] = active_index.chunks
     return {

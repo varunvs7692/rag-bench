@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ class RagSqliteStore:
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS documents (
@@ -54,7 +55,7 @@ class RagSqliteStore:
 
     def save_corpus(self, docs: list[Document], chunks: list[Chunk]) -> None:
         """Persist documents and generated chunks."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.executemany(
                 "INSERT OR REPLACE INTO documents (doc_id, title, source, payload_json) "
                 "VALUES (?, ?, ?, ?)",
@@ -67,7 +68,7 @@ class RagSqliteStore:
 
     def load_documents(self) -> list[Document]:
         """Load persisted documents ordered by ID."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT payload_json FROM documents ORDER BY doc_id ASC"
             ).fetchall()
@@ -75,7 +76,7 @@ class RagSqliteStore:
 
     def load_chunks(self) -> list[Chunk]:
         """Load persisted chunks ordered by ID."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT payload_json FROM chunks ORDER BY chunk_id ASC"
             ).fetchall()
@@ -83,7 +84,7 @@ class RagSqliteStore:
 
     def log_query(self, resp: QueryResponse) -> None:
         """Record query execution telemetry."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO query_logs (created_at, query, strategy, abstained, "
                 "faithfulness_score, cache_hit, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -100,7 +101,7 @@ class RagSqliteStore:
 
     def list_query_logs(self, limit: int = 50) -> list[dict[str, Any]]:
         """Fetch recent query audit logs."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT created_at, query, strategy, abstained, faithfulness_score, "
                 "cache_hit, latency_ms FROM query_logs ORDER BY id DESC LIMIT ?",

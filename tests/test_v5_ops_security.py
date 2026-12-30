@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections import deque
 from pathlib import Path
 
@@ -469,3 +470,135 @@ def test_upload_image_atomicity_and_id_dedup(
         == 200
     )
     assert client.get("/health").json()["docs"] == len(store.load_documents())
+
+
+def _build_minimal_pdf(text: str) -> bytes:
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        (
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        ),
+        f"4 0 obj << /Length {len(stream)} >> stream\n".encode("latin-1")
+        + stream
+        + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(
+        f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "latin-1"
+        )
+    )
+    return bytes(out)
+
+
+def test_upload_pdf_semantic_whitespace_and_store_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "pdf_edge.db"
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    (allowed / "sem_doc.md").write_text(
+        "# Semantic Doc\n\n"
+        "Zirconium beacon emits pulses every 40 seconds. "
+        "Glaciers drift slowly down steep alpine valleys over centuries.\n",
+        encoding="utf-8",
+    )
+    (allowed / "extra.md").write_text(
+        "# Extra Doc\n\nOpal circuit breaker trips after 5 consecutive errors.\n",
+        encoding="utf-8",
+    )
+    recorded_calls: list[tuple[list[Document], list[Chunk]]] = []
+    orig_save_corpus = RagSqliteStore.save_corpus
+
+    def spy_save_corpus(self: RagSqliteStore, docs: list[Document], chunks: list[Chunk]) -> None:
+        recorded_calls.append((list(docs), list(chunks)))
+        orig_save_corpus(self, docs, chunks)
+
+    monkeypatch.setattr(RagSqliteStore, "save_corpus", spy_save_corpus)
+
+    app = create_app(RagSettings(db_path=str(db_path), allowed_ingest_root=str(allowed)))
+    client = TestClient(app, raise_server_exceptions=False)
+    store = RagSqliteStore(db_path)
+
+    assert (
+        client.post("/api/ingest", json={"path": "sem_doc.md", "chunking": "semantic"}).status_code
+        == 200
+    )
+    sem_ids = [c.chunk_id for c in store.load_chunks() if c.doc_id == "sem_doc"]
+    assert sem_ids and all("#sem_" in cid for cid in sem_ids)
+    count_before_pdf = len(store.load_chunks())
+
+    # PDF upload persists only the PDF doc/chunks and keeps #sem_* rows intact.
+    recorded_calls.clear()
+    pdf_resp = client.post(
+        "/api/ingest/upload",
+        files={
+            "file": (
+                "ledger.pdf",
+                _build_minimal_pdf("Topaz ledger checkpoint validates epoch 77."),
+                "application/pdf",
+            )
+        },
+    )
+    assert pdf_resp.status_code == 200
+    assert len(recorded_calls) == 1
+    pdf_docs, pdf_chunks = recorded_calls[0]
+    assert len(pdf_docs) == 1 and pdf_chunks
+    assert {c.doc_id for c in pdf_chunks} == {pdf_docs[0].doc_id}
+    expected_after_pdf = count_before_pdf + len(pdf_chunks)
+    assert pdf_resp.json()["total_chunks"] == expected_after_pdf
+    assert len(store.load_chunks()) == expected_after_pdf
+    assert client.get("/health").json()["chunks"] == expected_after_pdf
+    assert client.get("/api/research/summary").json()["indexed_chunks"] == expected_after_pdf
+    assert [c.chunk_id for c in store.load_chunks() if c.doc_id == "sem_doc"] == sem_ids
+    q_pdf = client.post(
+        "/api/query",
+        json={"query": "Topaz ledger checkpoint validates epoch 77", "use_cache": False},
+    )
+    assert q_pdf.status_code == 200 and q_pdf.json()["abstained"] is False
+    assert any(c["doc_id"] == pdf_docs[0].doc_id for c in q_pdf.json()["citations"])
+
+    # Whitespace-only upload produces zero chunks without altering existing chunk counts.
+    recorded_calls.clear()
+    ws_resp = client.post(
+        "/api/ingest/upload",
+        files={"file": ("whitespace.txt", b"   \n\n\t  ", "text/plain")},
+    )
+    assert ws_resp.status_code == 200
+    assert len(recorded_calls) == 1 and recorded_calls[0][1] == []
+    assert ws_resp.json()["total_chunks"] == expected_after_pdf
+    assert len(store.load_chunks()) == expected_after_pdf
+    assert client.get("/health").json()["docs"] == len(store.load_documents())
+
+    # SQLite failure during /api/ingest/upload and /api/ingest leaves memory and DB consistent.
+    docs_before_fail = len(store.load_documents())
+
+    def fail_save_corpus(self: RagSqliteStore, docs: list[Document], chunks: list[Chunk]) -> None:
+        raise sqlite3.OperationalError("disk full")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(RagSqliteStore, "save_corpus", fail_save_corpus)
+        up_fail = client.post(
+            "/api/ingest/upload",
+            files={"file": ("fail.md", b"# Fail\n\nShould not stick.\n", "text/markdown")},
+        )
+        ing_fail = client.post("/api/ingest", json={"path": "extra.md", "chunking": "fixed"})
+    assert up_fail.status_code == 500
+    assert ing_fail.status_code == 500
+    assert len(store.load_chunks()) == expected_after_pdf
+    assert len(store.load_documents()) == docs_before_fail
+    assert client.get("/health").json()["chunks"] == expected_after_pdf
+    assert client.get("/health").json()["docs"] == docs_before_fail
+    assert client.get("/api/research/summary").json()["indexed_chunks"] == expected_after_pdf
