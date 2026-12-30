@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
@@ -238,14 +239,86 @@ def contrastive_ablation_cmd(
     )
 
 
+def _reject_json_constant(token: str) -> object:
+    raise ValueError(f"Non-finite JSON constant rejected: {token}")
+
+
+def _validate_output_path(output: Path) -> None:
+    if output.exists() and output.is_dir():
+        raise typer.BadParameter(f"--output path is a directory: {output}", param_hint="--output")
+
+
+def _write_text_lf(output: Path, text: str) -> None:
+    _validate_output_path(output)
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text if text.endswith("\n") else f"{text}\n")
+    except OSError as exc:
+        raise typer.BadParameter(
+            f"Failed to write --output '{output}': {exc}", param_hint="--output"
+        ) from exc
+
+
+def _load_baseline_payload(baseline: Path) -> dict[str, object] | list[object]:
+    from rag_bench.eval_diff import parse_baseline_arms
+
+    if not baseline.exists():
+        raise typer.BadParameter(
+            f"--baseline file not found: {baseline}", param_hint="--baseline"
+        )
+    if baseline.is_dir():
+        raise typer.BadParameter(
+            f"--baseline path is a directory: {baseline}", param_hint="--baseline"
+        )
+    try:
+        raw_text = baseline.read_text(encoding="utf-8")
+        payload: object = json.loads(raw_text, parse_constant=_reject_json_constant)
+        parse_baseline_arms(payload)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise typer.BadParameter(
+            f"Invalid --baseline file '{baseline}': {exc}", param_hint="--baseline"
+        ) from exc
+    if not isinstance(payload, (dict, list)):
+        raise typer.BadParameter(
+            f"Invalid --baseline root type in '{baseline}'", param_hint="--baseline"
+        )
+    return payload
+
+
 @app.command("eval-gate")
 def eval_gate_cmd(
     min_ndcg: Annotated[float, typer.Option(help="Minimum allowed best nDCG@10.")] = 0.50,
     corpus_limit: Annotated[int, typer.Option(help="Docs per BeIR dataset.")] = 400,
     query_limit: Annotated[int, typer.Option(help="Queries per BeIR dataset.")] = 25,
+    baseline: Annotated[
+        Path | None,
+        typer.Option(help="Optional baseline BeIR JSON file for per-arm regression diffing."),
+    ] = None,
+    max_drop: Annotated[
+        float,
+        typer.Option(help="Maximum allowed nDCG@10 drop vs baseline."),
+    ] = 0.015,
+    output: Annotated[
+        Path | None,
+        typer.Option(help="Optional path to write JSON gate result (UTF-8, LF line endings)."),
+    ] = None,
 ) -> None:
-    """CI regression gate: fails with exit code 1 if best nDCG@10 drops below floor."""
+    """CI regression gate: fails with exit code 1 if nDCG@10 drops below floor or baseline."""
     from rag_bench.beir_multi import check_eval_regression_gate, run_multi_beir_benchmark
+    from rag_bench.eval_diff import compare_eval_baseline
+
+    if not math.isfinite(min_ndcg):
+        raise typer.BadParameter(
+            f"--min-ndcg must be finite, got {min_ndcg!r}", param_hint="--min-ndcg"
+        )
+    if not math.isfinite(max_drop) or max_drop < 0.0:
+        raise typer.BadParameter(
+            f"--max-drop must be a finite number >= 0, got {max_drop!r}", param_hint="--max-drop"
+        )
+    if output is not None:
+        _validate_output_path(output)
+    baseline_payload = _load_baseline_payload(baseline) if baseline is not None else None
 
     arms = run_multi_beir_benchmark(
         datasets=("scifact", "nfcorpus"),
@@ -254,8 +327,25 @@ def eval_gate_cmd(
         use_neural=False,
     )
     gate = check_eval_regression_gate(arms, min_ndcg=min_ndcg)
-    typer.echo(gate.model_dump_json(indent=2))
-    if not gate.passed:
+    if baseline_payload is None:
+        json_text = gate.model_dump_json(indent=2)
+        passed = gate.passed
+    else:
+        try:
+            diff = compare_eval_baseline(arms, baseline_payload, max_drop=max_drop)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--baseline") from exc
+        merged = gate.model_dump(mode="json")
+        passed = gate.passed and diff.passed
+        merged["passed"] = passed
+        merged["violations"] = list(gate.violations) + list(diff.violations)
+        merged["baseline_diff"] = diff.model_dump(mode="json")
+        json_text = json.dumps(merged, indent=2)
+
+    if output is not None:
+        _write_text_lf(output, json_text)
+    typer.echo(json_text)
+    if not passed:
         raise typer.Exit(code=1)
 
 

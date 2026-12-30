@@ -38,6 +38,7 @@ from rag_bench.models import (
 )
 from rag_bench.multimodal import ingest_image_document
 from rag_bench.retrieval import Embedder, HybridRagIndex
+from rag_bench.router import QueryRouteDecision, route_query
 from rag_bench.security_metrics import RagPrometheusRegistry, RagSecurityMiddleware, redact_pii
 from rag_bench.store import RagSqliteStore
 
@@ -101,6 +102,13 @@ class RagQueryRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=12)
     use_cache: bool = True
     use_local_llm: bool = False
+    auto_route: bool = False
+
+
+class RouteRequest(BaseModel):
+    """Query payload accepted by the read-only deterministic query router endpoint."""
+
+    query: str = Field(..., min_length=1, max_length=4000)
 
 
 class IngestRequest(BaseModel):
@@ -282,10 +290,12 @@ async def _stream_query_events(
     store: RagSqliteStore,
     req: RagQueryRequest,
     clean_q: str,
+    strategy: RetrievalStrategy | None = None,
 ) -> AsyncIterator[dict[str, str]]:
+    effective_strategy = strategy if strategy is not None else req.strategy
     async for evt in active_pipeline.stream_answer(
         query=clean_q,
-        strategy=req.strategy,
+        strategy=effective_strategy,
         top_k=req.top_k,
         use_cache=req.use_cache,
         use_local_llm=req.use_local_llm,
@@ -352,13 +362,19 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
             "provider": cfg.provider,
         }
 
+    @app.post("/api/route", response_model=QueryRouteDecision)
+    async def route_endpoint(req: RouteRequest) -> QueryRouteDecision:
+        clean_q = _maybe_redact_pii(req.query, cfg, metrics_reg)
+        return route_query(clean_q)
+
     @app.post("/api/query", response_model=QueryResponse)
     async def query_endpoint(req: RagQueryRequest) -> QueryResponse:
         active_pipeline: GroundedRagPipeline = state["pipeline"]
         clean_q = _maybe_redact_pii(req.query, cfg, metrics_reg)
+        strategy = route_query(clean_q).strategy if req.auto_route else req.strategy
         resp = await active_pipeline.answer(
             query=clean_q,
-            strategy=req.strategy,
+            strategy=strategy,
             top_k=req.top_k,
             use_cache=req.use_cache,
             use_local_llm=req.use_local_llm,
@@ -371,7 +387,10 @@ def create_app(settings: RagSettings | None = None) -> FastAPI:
     async def query_stream_endpoint(req: RagQueryRequest) -> EventSourceResponse:
         active_pipeline: GroundedRagPipeline = state["pipeline"]
         clean_q = _maybe_redact_pii(req.query, cfg, metrics_reg)
-        return EventSourceResponse(_stream_query_events(active_pipeline, store, req, clean_q))
+        strategy = route_query(clean_q).strategy if req.auto_route else req.strategy
+        return EventSourceResponse(
+            _stream_query_events(active_pipeline, store, req, clean_q, strategy=strategy)
+        )
 
     @app.post("/api/crag", response_model=CRAGTrace)
     async def crag_endpoint(req: RagQueryRequest) -> CRAGTrace:

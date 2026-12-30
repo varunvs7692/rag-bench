@@ -19,6 +19,14 @@ inputs:
     description: 'Queries per BeIR dataset (0 = all queries).'
     required: false
     default: '25'
+  baseline-path:
+    description: 'Optional path to a baseline BeIR evaluation JSON file for regression diffing.'
+    required: false
+    default: ''
+  max-drop:
+    description: 'Maximum allowed nDCG@10 drop vs baseline when baseline-path is set.'
+    required: false
+    default: '0.015'
   python-version:
     description: 'Python version used to run rag-bench.'
     required: false
@@ -60,16 +68,27 @@ runs:
         MIN_NDCG: ${{ inputs.min-ndcg }}
         CORPUS_LIMIT: ${{ inputs.corpus-limit }}
         QUERY_LIMIT: ${{ inputs.query-limit }}
+        BASELINE_PATH: ${{ inputs.baseline-path }}
+        MAX_DROP: ${{ inputs.max-drop }}
       run: |
         set -euo pipefail
+        GATE_ARGS=(
+          --min-ndcg "${MIN_NDCG}"
+          --corpus-limit "${CORPUS_LIMIT}"
+          --query-limit "${QUERY_LIMIT}"
+          --output "${RUNNER_TEMP}/rag_gate.json"
+        )
+        if [ -n "${BASELINE_PATH}" ]; then
+          GATE_ARGS+=(--baseline "${BASELINE_PATH}" --max-drop "${MAX_DROP}")
+        fi
         set +e
-        ragbench eval-gate \
-          --min-ndcg "${MIN_NDCG}" \
-          --corpus-limit "${CORPUS_LIMIT}" \
-          --query-limit "${QUERY_LIMIT}" > "${RUNNER_TEMP}/rag_gate.json"
+        ragbench eval-gate "${GATE_ARGS[@]}"
         RC=$?
         set -e
 
+        if [ ! -f "${RUNNER_TEMP}/rag_gate.json" ]; then
+          exit "${RC}"
+        fi
         cat "${RUNNER_TEMP}/rag_gate.json"
         python - <<'PY'
         import json, os, pathlib
@@ -80,6 +99,7 @@ runs:
         violations = list(data.get("violations", []))
         min_score = round(min(checked.values()), 4) if checked else 0.0
         safe_violations = [" ".join(str(v).split()) for v in violations]
+        baseline_diff = data.get("baseline_diff")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"passed={'true' if passed else 'false'}\n")
             out.write(f"min_dataset_ndcg={min_score}\n")
@@ -90,6 +110,12 @@ runs:
             summ.write(f"- **Floor (`min_ndcg_threshold`):** `{data.get('min_ndcg_threshold', os.environ['MIN_NDCG'])}`\n")
             for ds, score in sorted(checked.items()):
                 summ.write(f"- **`{ds}` best nDCG@10:** `{score:.4f}`\n")
+            if isinstance(baseline_diff, dict):
+                summ.write(
+                    f"- **Baseline diff:** compared `{baseline_diff.get('compared_arms', 0)}` arms "
+                    f"(max drop `{baseline_diff.get('max_drop_threshold', os.environ.get('MAX_DROP', '0.015'))}`, "
+                    f"regressed `{len(baseline_diff.get('regressed_arms', []))}`)\n"
+                )
             if safe_violations:
                 summ.write("\n**Violations:**\n")
                 for v in safe_violations:

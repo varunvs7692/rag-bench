@@ -113,7 +113,7 @@ Measured via `python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0` 
    - **NFCorpus OOD (`3,633 × 100`):** Zero forgetting (`0.3681 -> 0.3764`, $p=0.0969$).
 5. **Live `gemini-3.5-flash-lite` HyDE vs Template HyDE (`scripts/llm_hyde_study.py`, `5,183` docs × `50` queries):**
    - `BGE Dense` `0.6408`, `Template HyDE Dense` `0.6337`, **`Live Gemini HyDE Dense` `0.7138`** (**`+0.0730`** over BGE Dense, $p=0.010$; **`+0.0801`** over Template HyDE, $p=0.003$). Paired with `BM25+Dense RRF` + `MS-MARCO CrossEncoder`, marginal lift saturates (`0.7447 -> 0.7459`, $p=0.1219$, n.s.; [`results/llm_hyde_study.json`](results/llm_hyde_study.json), [`results/llm_hyde_study.md`](results/llm_hyde_study.md)).
-6. **O(Δ) Incremental Indexing & CI Gate (`HybridRagIndex.add_documents`, `ragbench eval-gate`)**: Upserts BM25 statistics, Dense vectors, Knowledge Graph nodes, and ColBERT token matrices incrementally without rebuilding existing documents.
+6. **O(Δ) Incremental Indexing, Deterministic Query Router & CI Baseline Diff Gate** ([`router.py`](src/rag_bench/router.py), [`eval_diff.py`](src/rag_bench/eval_diff.py), [`SECURITY.md`](SECURITY.md)): Upserts BM25 statistics, Dense vectors, Knowledge Graph nodes, and ColBERT token matrices incrementally without rebuilding existing documents. Zero-network `route_query()` (`POST /api/route` and optional `auto_route=true` on `/api/query` and `/api/query/stream`) selects `BM25`/`HYBRID_RRF` for exact identifiers, `GRAPH_HYBRID_RRF`/CRAG for multi-clause queries, and `COLBERT_MAXSIM`/`HYBRID_RRF_RERANK` for conceptual queries. `ragbench eval-gate` accepts optional `--baseline`, `--max-drop`, and `--output` for per-arm regression diffing.
 
 ## Quickstart
 
@@ -150,6 +150,9 @@ jobs:
           min-ndcg: '0.50'
           corpus-limit: '400'
           query-limit: '25'
+          # Optional baseline diffing:
+          # baseline-path: 'results/beir_baseline.json'
+          # max-drop: '0.015'
 ```
 
 ### Live LLM Mode (Optional)
