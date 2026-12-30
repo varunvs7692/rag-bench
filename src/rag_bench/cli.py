@@ -334,13 +334,14 @@ def eval_gate_cmd(
         try:
             diff = compare_eval_baseline(arms, baseline_payload, max_drop=max_drop)
         except ValueError as exc:
-            raise typer.BadParameter(str(exc), param_hint="--baseline") from exc
+            hint = "--baseline" if "arms[" not in str(exc) else None
+            raise typer.BadParameter(str(exc), param_hint=hint) from exc
         merged = gate.model_dump(mode="json")
         passed = gate.passed and diff.passed
         merged["passed"] = passed
         merged["violations"] = list(gate.violations) + list(diff.violations)
         merged["baseline_diff"] = diff.model_dump(mode="json")
-        json_text = json.dumps(merged, indent=2)
+        json_text = json.dumps(merged, indent=2, allow_nan=False)
 
     if output is not None:
         _write_text_lf(output, json_text)

@@ -119,7 +119,7 @@ Measured via `python -m rag_bench.cli scifact --corpus-limit 0 --query-limit 0` 
 
 ```bash
 cd rag-bench
-# Run linter, strict typecheck (27 files), and pytest suite (fast CI: pytest -m "not slow")
+# Run linter, strict typecheck (29 files), and pytest suite (fast CI: pytest -m "not slow")
 ruff check src tests
 mypy src
 pytest -m "not slow" -v

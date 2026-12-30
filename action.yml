@@ -78,8 +78,12 @@ runs:
           --query-limit "${QUERY_LIMIT}"
           --output "${RUNNER_TEMP}/rag_gate.json"
         )
+        rm -f "${RUNNER_TEMP}/rag_gate.json"
         if [ -n "${BASELINE_PATH}" ]; then
-          GATE_ARGS+=(--baseline "${BASELINE_PATH}" --max-drop "${MAX_DROP}")
+          GATE_ARGS+=(--baseline="${BASELINE_PATH}")
+          if [ -n "${MAX_DROP}" ]; then
+            GATE_ARGS+=(--max-drop "${MAX_DROP}")
+          fi
         fi
         set +e
         ragbench eval-gate "${GATE_ARGS[@]}"

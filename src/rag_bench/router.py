@@ -18,14 +18,20 @@ _COMPARISON_RE = re.compile(
     re.IGNORECASE,
 )
 _REDACTED_PLACEHOLDER_RE = re.compile(r"\[REDACTED_[A-Z_]+\]")
+_QUOTED_EXACT_RE = re.compile(r"`[^`\s][^`]*`|\"[^\"\s][^\"]*\"")
 _EXACT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("screaming_snake", re.compile(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b")),
     ("snake_case", re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")),
     ("dotted_key", re.compile(r"\b[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+){2,}\b")),
-    ("camel_case", re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")),
+    (
+        "camel_case",
+        re.compile(
+            r"\b(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[a-z][a-z0-9]+[A-Z][a-zA-Z0-9]*)\b"
+        ),
+    ),
     ("cli_flag", re.compile(r"(?<!\w)--[a-zA-Z0-9][a-zA-Z0-9_-]*")),
     ("code_id", re.compile(r"\b(?:CVE-\d{4}-\d{4,}|HTTP[_\s-]?\d{3}|0x[0-9a-fA-F]+)\b")),
-    ("quoted_exact", re.compile(r"`[^`\s][^`]*`|\"[^\"\s][^\"]*\"")),
+    ("quoted_exact", _QUOTED_EXACT_RE),
 )
 _DEEP_CONCEPT_RE = re.compile(
     r"\b(?:why|explain|architecture|concept|conceptual|intuition|mental\s+model|"
@@ -79,14 +85,20 @@ def _clause_word_counts(text: str) -> list[int]:
     ]
 
 
+def _has_multi_word_quote(text: str) -> bool:
+    cleaned = _REDACTED_PLACEHOLDER_RE.sub(" ", text)
+    return any(len(m.group(0)[1:-1].split()) >= 2 for m in _QUOTED_EXACT_RE.finditer(cleaned))
+
+
 def _analyze_clauses(text: str) -> tuple[bool, bool, list[str]]:
-    counts = _clause_word_counts(text)
+    clause_text = _QUOTED_EXACT_RE.sub(" token ", _REDACTED_PLACEHOLDER_RE.sub(" ", text))
+    counts = _clause_word_counts(clause_text)
     has_multiple = len(counts) >= 2
-    has_semicolon = ";" in text
-    has_comparison = bool(_COMPARISON_RE.search(text))
-    has_versus = has_multiple and bool(_VERSUS_RE.search(text))
+    has_semicolon = has_multiple and (";" in clause_text)
+    has_comparison = bool(_COMPARISON_RE.search(clause_text))
+    has_versus = has_multiple and bool(_VERSUS_RE.search(clause_text))
     substantive_count = sum(1 for count in counts if count >= 4)
-    has_and = has_multiple and bool(_AND_RE.search(text))
+    has_and = has_multiple and bool(_AND_RE.search(clause_text))
     has_multi_and = has_and and (substantive_count >= 2 or has_comparison)
 
     checks = (
@@ -141,10 +153,11 @@ def _route_exact_identifier(
     word_count: int,
     exact_signals: list[str],
 ) -> QueryRouteDecision:
+    non_quote_signals = [sig for sig in exact_signals if sig != "quoted_exact"]
     dominates = (
         word_count <= 5
-        or len(exact_signals) >= 2
-        or "quoted_exact" in exact_signals
+        or len(non_quote_signals) >= 2
+        or _has_multi_word_quote(text)
     )
     if dominates:
         conf = min(0.94, 0.86 + 0.03 * max(0, len(exact_signals) - 1))

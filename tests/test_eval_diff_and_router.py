@@ -201,6 +201,40 @@ def test_compare_eval_baseline_rejects_malformed_structures_and_overflow() -> No
             [_make_arm("scifact", "BM25", 0.6), _make_arm("scifact", "BM25", 0.62)],
             [{"dataset": "scifact", "arm_name": "BM25", "ndcg_at_10": 0.6}],
         )
+    # Explicit null mrr_at_10 must be rejected (not coerced to 0.0).
+    with pytest.raises(ValueError):
+        parse_baseline_arms(
+            [{"dataset": "scifact", "arm_name": "BM25", "ndcg_at_10": 0.6, "mrr_at_10": None}]
+        )
+    # Malformed 'arms' key must raise instead of falling through to 'beir_multi'.
+    with pytest.raises(ValueError):
+        parse_baseline_arms(
+            {
+                "arms": "corrupt",
+                "beir_multi": [{"dataset": "scifact", "arm_name": "BM25", "ndcg_at_10": 0.6}],
+            }
+        )
+    # JSON overflow literal (1e309 -> inf) must be rejected.
+    with pytest.raises(ValueError):
+        parse_baseline_arms(
+            json.loads('[{"dataset": "scifact", "arm_name": "BM25", "ndcg_at_10": 1e309}]')
+        )
+    # -0.0 threshold normalizes to +0.0.
+    neg_zero = compare_eval_baseline(
+        [_make_arm("scifact", "BM25", 0.6)],
+        [{"dataset": "scifact", "arm_name": "BM25", "ndcg_at_10": 0.6}],
+        max_drop=-0.0,
+    )
+    assert neg_zero.passed is True
+    assert math.copysign(1.0, neg_zero.max_drop_threshold) > 0
+    # Sub-1e-4 regression prints unambiguous higher-precision delta.
+    tiny_drop = compare_eval_baseline(
+        [_make_arm("scifact", "BM25", 0.5849999)],
+        [{"dataset": "scifact", "arm_name": "BM25", "ndcg_at_10": 0.600}],
+        max_drop=0.015,
+    )
+    assert tiny_drop.passed is False
+    assert "delta -0.0150001" in tiny_drop.violations[0]
 
 
 def test_cli_eval_gate_baseline_output_and_errors(
@@ -314,6 +348,15 @@ def test_cli_eval_gate_baseline_output_and_errors(
     assert runner.invoke(cli_app, ["eval-gate", "--min-ndcg", "inf"]).exit_code == 2
     assert calls == calls_before_bad_inputs
 
+    # Non-finite arm metric returned at runtime fails cleanly with exit code 2.
+    monkeypatch.setattr(
+        "rag_bench.beir_multi.run_multi_beir_benchmark",
+        lambda **_kw: [_make_arm("scifact", "Contextual BM25", float("nan"))],
+    )
+    res_nan_arm = runner.invoke(cli_app, ["eval-gate", "--baseline", str(base_ok)])
+    assert res_nan_arm.exit_code == 2
+    assert "--baseline" not in res_nan_arm.output
+
 
 def test_action_yml_baseline_inputs_and_summary(tmp_path: Path) -> None:
     text = (ROOT / "action.yml").read_text(encoding="utf-8")
@@ -322,7 +365,9 @@ def test_action_yml_baseline_inputs_and_summary(tmp_path: Path) -> None:
         "max-drop:",
         "BASELINE_PATH:",
         "MAX_DROP:",
-        "--baseline",
+        'rm -f "${RUNNER_TEMP}/rag_gate.json"',
+        '--baseline="${BASELINE_PATH}"',
+        'if [ -n "${MAX_DROP}" ]',
         "--max-drop",
         "--output",
     ):
@@ -430,6 +475,47 @@ def test_router_archetypes_determinism_and_confidence() -> None:
     assert empty.archetype == "general"
     assert math.isfinite(empty.confidence)
     assert empty.reason
+
+    # Quoted literals containing clause delimiters must stay exact-identifier (no false CRAG).
+    quoted_semi = route_query('What is "foo; bar"?')
+    assert quoted_semi.strategy == RetrievalStrategy.BM25
+    assert quoted_semi.archetype == "exact_identifier"
+    assert quoted_semi.use_crag is False
+
+    quoted_vs = route_query('Explain "alpha vs beta"')
+    assert quoted_vs.strategy == RetrievalStrategy.BM25
+    assert quoted_vs.archetype == "exact_identifier"
+    assert quoted_vs.use_crag is False
+
+    # Separators outside quotes still trigger multi-clause routing.
+    quoted_compare = route_query('Compare "alpha" and "beta"')
+    assert quoted_compare.strategy == RetrievalStrategy.GRAPH_HYBRID_RRF
+    assert quoted_compare.archetype == "multi_clause"
+
+    # Punctuation-only / trailing semicolon must not falsely route to GraphRAG + CRAG.
+    for delim_only in ("   ;   ", "foo;"):
+        d = route_query(delim_only)
+        assert d.archetype == "general"
+        assert d.strategy == RetrievalStrategy.HYBRID_RRF_RERANK
+        assert d.use_crag is False
+
+    # lowerCamelCase identifiers route as exact identifiers; long NL + single backticked token
+    # stays HYBRID_RRF instead of dropping dense vectors.
+    camel = route_query("getUserById returns null")
+    assert camel.archetype == "exact_identifier"
+    assert camel.strategy == RetrievalStrategy.BM25
+
+    backtick_nl = route_query(
+        "Where should I configure `max.poll.interval.ms` when consumers stall during deploys?"
+    )
+    assert backtick_nl.archetype == "exact_identifier"
+    assert backtick_nl.strategy == RetrievalStrategy.HYBRID_RRF
+
+    quoted_phrase_long = route_query(
+        'What does the exact error "connection reset by peer" mean in production deployments?'
+    )
+    assert quoted_phrase_long.archetype == "exact_identifier"
+    assert quoted_phrase_long.strategy == RetrievalStrategy.BM25
 
     # Determinism check.
     assert route_query("ERR_CONNECTION_REFUSED jsonb_path_ops") == exact_short

@@ -70,8 +70,12 @@ def _extract_raw_baseline_items(baseline_payload: object) -> list[object]:
         return baseline_payload
     if isinstance(baseline_payload, Mapping):
         for key in ("arms", "beir_multi"):
-            candidate = baseline_payload.get(key)
-            if isinstance(candidate, list):
+            if key in baseline_payload:
+                candidate = baseline_payload[key]
+                if not isinstance(candidate, list):
+                    raise ValueError(
+                        f"baseline_payload[{key!r}] must be a list, got {type(candidate).__name__}"
+                    )
                 return candidate
     raise ValueError(
         "baseline_payload must be a JSON array of arm objects or an object containing "
@@ -92,11 +96,7 @@ def parse_baseline_arms(baseline_payload: object) -> dict[tuple[str, str], Basel
         arm = _require_nonempty_str(item.get("arm_name"), f"baseline[{idx}].arm_name")
         ndcg = _require_finite_float(item.get("ndcg_at_10"), f"baseline[{idx}].ndcg_at_10")
         raw_mrr = item.get("mrr_at_10", 0.0)
-        mrr = (
-            0.0
-            if raw_mrr is None
-            else _require_finite_float(raw_mrr, f"baseline[{idx}].mrr_at_10")
-        )
+        mrr = _require_finite_float(raw_mrr, f"baseline[{idx}].mrr_at_10")
         key = (ds, arm)
         if key in indexed:
             raise ValueError(f"Duplicate baseline entry for dataset={ds!r}, arm_name={arm!r}")
@@ -155,6 +155,15 @@ def _compute_delta(
     )
 
 
+def _format_violation_delta(cur_ndcg: float, base_ndcg: float, max_drop: float) -> str:
+    raw_delta = cur_ndcg - base_ndcg
+    if f"{raw_delta:+.4f}" != f"{-max_drop:+.4f}":
+        return f"delta {raw_delta:+.4f} < -{max_drop:.4f}"
+    if f"{raw_delta:+.6f}" != f"{-max_drop:+.6f}":
+        return f"delta {raw_delta:+.6f} < -{max_drop:.6f}"
+    return f"delta {raw_delta:+.12f} < -{max_drop:.12f}"
+
+
 def compare_eval_baseline(
     arms: Sequence[MultiBeirArmSummary],
     baseline_payload: Mapping[str, Any] | list[Any],
@@ -166,6 +175,8 @@ def compare_eval_baseline(
     max_drop_val = _require_finite_float(max_drop, "max_drop")
     if max_drop_val < 0.0:
         raise ValueError(f"max_drop must be >= 0.0, got {max_drop_val!r}")
+    if max_drop_val == 0.0:
+        max_drop_val = 0.0
 
     base_map = parse_baseline_arms(baseline_payload)
     cur_map = _index_current_arms(arms)
@@ -184,10 +195,12 @@ def compare_eval_baseline(
         if delta.regressed:
             arm_id = f"{delta.dataset}:{delta.arm_name}"
             regressed_arms.append(arm_id)
+            delta_msg = _format_violation_delta(
+                delta.current_ndcg10, delta.baseline_ndcg10, max_drop_val
+            )
             violations.append(
                 f"{delta.dataset}/{delta.arm_name}: nDCG@10 {delta.current_ndcg10:.4f} "
-                f"vs baseline {delta.baseline_ndcg10:.4f} "
-                f"(delta {delta.delta_ndcg10:+.4f} < -{max_drop_val:.4f})"
+                f"vs baseline {delta.baseline_ndcg10:.4f} ({delta_msg})"
             )
 
     if not matched_keys:
