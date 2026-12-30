@@ -217,11 +217,12 @@ async def _process_upload(
         else:
             new_docs = ingest_path(tmp_path)
         merged_docs = [*state["docs"], *new_docs]
-        new_chunks = chunk_documents(merged_docs, strategy=ChunkingStrategy.MARKDOWN)
-        store.save_corpus(new_docs, new_chunks)
-        new_index = HybridRagIndex(new_chunks, embedder=_build_embedder(cfg))
+        uploaded_chunks = chunk_documents(new_docs, strategy=ChunkingStrategy.MARKDOWN)
+        store.save_corpus(new_docs, uploaded_chunks)
+        merged_chunks = [*state["chunks"], *uploaded_chunks]
+        new_index = HybridRagIndex(merged_chunks, embedder=_build_embedder(cfg))
         state["docs"] = merged_docs
-        state["chunks"] = new_chunks
+        state["chunks"] = merged_chunks
         state["index"] = new_index
         state["pipeline"] = GroundedRagPipeline(
             index=new_index, settings=cfg, cache=_build_cache(new_index.embedder, cfg)
@@ -229,7 +230,7 @@ async def _process_upload(
         return {
             "filename": safe_name,
             "ingested_docs": len(new_docs),
-            "total_chunks": len(new_chunks),
+            "total_chunks": len(merged_chunks),
         }
     finally:
         tmp_path.unlink(missing_ok=True)

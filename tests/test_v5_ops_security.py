@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 
 from rag_bench.api import create_app
 from rag_bench.ingest import ingest_path
-from rag_bench.models import RagSettings
+from rag_bench.models import Chunk, Document, RagSettings
 from rag_bench.security_metrics import RagPrometheusRegistry, RagSecurityMiddleware, redact_pii
+from rag_bench.store import RagSqliteStore
 
 
 def test_rag_pii_auth_rate_limit_and_metrics(tmp_path: Path) -> None:
@@ -234,3 +235,121 @@ def test_rate_limiter_prunes_stale_clients() -> None:
     mw._prune_stale_clients(now=110.0)
     assert "10.0.0.1" not in mw._hits
     assert "10.0.0.2" in mw._hits
+
+
+def test_upload_does_not_duplicate_existing_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "upload_dedup.db"
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    (allowed / "fixed_doc.md").write_text(
+        "# Fixed Runbook\n\n## Alpha\nQuartzite telemetry valve resets every Tuesday.\n",
+        encoding="utf-8",
+    )
+
+    recorded_calls: list[tuple[list[Document], list[Chunk]]] = []
+    orig_save_corpus = RagSqliteStore.save_corpus
+
+    def spy_save_corpus(self: RagSqliteStore, docs: list[Document], chunks: list[Chunk]) -> None:
+        recorded_calls.append((list(docs), list(chunks)))
+        orig_save_corpus(self, docs, chunks)
+
+    monkeypatch.setattr(RagSqliteStore, "save_corpus", spy_save_corpus)
+
+    app = create_app(RagSettings(db_path=str(db_path), allowed_ingest_root=str(allowed)))
+    client = TestClient(app)
+    store = RagSqliteStore(db_path)
+
+    # Ingest a fixed-chunked document so re-chunking merged_docs as MARKDOWN would create
+    # duplicate #md_* rows alongside existing #fixed_* rows in SQLite.
+    ing = client.post("/api/ingest", json={"path": "fixed_doc.md", "chunking": "fixed"})
+    assert ing.status_code == 200
+    fixed_chunks = [c for c in store.load_chunks() if c.doc_id == "fixed_doc"]
+    assert fixed_chunks and all("#fixed_" in c.chunk_id for c in fixed_chunks)
+    count_after_ingest = len(store.load_chunks())
+
+    recorded_calls.clear()
+    u1 = client.post(
+        "/api/ingest/upload",
+        files={
+            "file": (
+                "first_note.md",
+                b"# First Upload\n\nCobalt failover token rotates via Vault lease renewal.\n",
+                "text/markdown",
+            )
+        },
+    )
+    assert u1.status_code == 200
+    assert len(recorded_calls) == 1
+    u1_docs, u1_chunks = recorded_calls[0]
+    assert len(u1_docs) == 1
+    assert u1_chunks
+    assert {c.doc_id for c in u1_chunks} == {u1_docs[0].doc_id}
+    assert u1.json()["total_chunks"] == count_after_ingest + len(u1_chunks)
+    assert len(store.load_chunks()) == count_after_ingest + len(u1_chunks)
+    assert [c.chunk_id for c in store.load_chunks() if c.doc_id == "fixed_doc"] == [
+        c.chunk_id for c in fixed_chunks
+    ]
+
+    recorded_calls.clear()
+    u2 = client.post(
+        "/api/ingest/upload",
+        files={
+            "file": (
+                "second_note.md",
+                b"# Second Upload\n\nBeryl shard compaction runs during the 0300 UTC window.\n",
+                "text/markdown",
+            )
+        },
+    )
+    assert u2.status_code == 200
+    assert len(recorded_calls) == 1
+    u2_docs, u2_chunks = recorded_calls[0]
+    assert len(u2_docs) == 1
+    assert u2_chunks
+    assert {c.doc_id for c in u2_chunks} == {u2_docs[0].doc_id}
+    expected_total = count_after_ingest + len(u1_chunks) + len(u2_chunks)
+    assert u2.json()["total_chunks"] == expected_total
+    assert len(store.load_chunks()) == expected_total
+    assert client.get("/health").json()["chunks"] == expected_total
+    assert [c.chunk_id for c in store.load_chunks() if c.doc_id == "fixed_doc"] == [
+        c.chunk_id for c in fixed_chunks
+    ]
+
+    # Empty upload edge case preserves existing stored and indexed chunks cleanly.
+    recorded_calls.clear()
+    u_empty = client.post(
+        "/api/ingest/upload",
+        files={"file": ("empty.txt", b"", "text/plain")},
+    )
+    assert u_empty.status_code == 200
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0][1] == []
+    assert u_empty.json()["total_chunks"] == expected_total
+    assert len(store.load_chunks()) == expected_total
+
+    # In-memory index remains searchable across both uploaded docs and the fixed-chunked doc.
+    q1 = client.post(
+        "/api/query",
+        json={"query": "Cobalt failover token Vault lease renewal", "use_cache": False},
+    )
+    assert q1.status_code == 200
+    assert q1.json()["abstained"] is False
+    assert any(c["doc_id"] == u1_docs[0].doc_id for c in q1.json()["citations"])
+
+    q2 = client.post(
+        "/api/query",
+        json={"query": "Beryl shard compaction 0300 UTC window", "use_cache": False},
+    )
+    assert q2.status_code == 200
+    assert q2.json()["abstained"] is False
+    assert any(c["doc_id"] == u2_docs[0].doc_id for c in q2.json()["citations"])
+
+    q_fixed = client.post(
+        "/api/query",
+        json={"query": "Quartzite telemetry valve Tuesday", "use_cache": False},
+    )
+    assert q_fixed.status_code == 200
+    assert q_fixed.json()["abstained"] is False
+    assert any(c["doc_id"] == "fixed_doc" for c in q_fixed.json()["citations"])
