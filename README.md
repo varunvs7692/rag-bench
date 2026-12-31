@@ -170,3 +170,25 @@ python -m rag_bench.cli serve --port 8001
 | Full public `BeIR/scifact` (`5,183` corpus docs × `300` test queries) evaluation in [`results/fusion_study.md`](results/fusion_study.md) (`Hybrid RRF BM25+BGE k=20` = `0.6610 nDCG@10` beats weighted `MS-MARCO` fusions `0.6478–0.6514` and `MS-MARCO Only` `0.5579`) and controlled contrastive ablation in [`results/contrastive_ablation.json`](results/contrastive_ablation.json) (`Random-Neg` `0.6179` vs `Hard-Neg` `0.6121`, `p=0.1359` n.s.; both beat zero-shot `0.5849` at `p=0.001`). | Internal 15-doc / 28-query corpus saturates at `1.000` (`R@3`, `R@5`, `MRR@5`, `nDCG@5`, `Faithfulness`) on 5 of 7 local arms (`BENCHMARK.md`), so it does **not** differentiate hybrid, rerank, GraphRAG, or CrossEncoder quality; smaller `350`–`1,000` doc SciFact slices also inflate scores versus full-corpus `5,183`-doc runs. |
 | Working BGE + `MS-MARCO` CrossEncoder reranking, token-level ColBERT `MaxSim`, OpenCV diagram ingestion, SSE pipeline, PII redaction (incl. `/api/crag`), upload size/extension guards, symlink-confined `/api/ingest`, and Prometheus `/metrics`. | Heuristic `synthesize_hyde_passage` is a static template (`0.6337` vs `0.6408` BGE Dense); real LLM HyDE lift requires an external LLM ([`results/llm_hyde_study.md`](results/llm_hyde_study.md): `+0.0730` dense lift `p=0.010`, saturates to `+0.0012` `p=0.1219` after RRF+CrossEncoder). `build_contextual_chunks` uses deterministic title/section/160-char header enrichment, **not** Anthropic LLM-generated contextual summaries. |
 | 3-judge Cohen's κ calibration on 16 curated cases (`lexical` `0.625`, `msmarco` `0.875`, `nli_deberta` `0.500` threshold-invariant across `0.15..0.55` in [`results/nli_sweep.json`](results/nli_sweep.json)) and fast CI verification (`ruff`, `mypy --strict`, `pytest -m "not slow"`). | Default `msmarco` semantic judge uses `cross-encoder/ms-marco-MiniLM-L-6-v2` **query-passage relevance** fused 50/50 with lexical overlap — **not** a calibrated 3-class MNLI entailment classifier. Also not proven: SPLADE, multi-node Qdrant/Milvus, live `pgvector`/`Redis` cluster latency, or multi-turn cloud LLM answer quality (`OPENAI_API_KEY` unset; local mode uses extractive + `SmolLM2-135M`). |
+
+## Attribution, Citation & License
+
+Built and maintained by **Varun Sahu** ([@varunvs7692](https://github.com/varunvs7692)). Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE) and [`CITATION.cff`](CITATION.cff); earlier releases `<= v0.2.0` were distributed under MIT).
+
+If RAG Bench helps your retrieval pipeline or research, please keep attribution intact and feel free to embed this optional badge:
+
+```markdown
+[![Evaluated with RAG Bench](https://img.shields.io/badge/evaluated%20with-RAG%20Bench-10b981)](https://github.com/varunvs7692/rag-bench)
+```
+
+```bibtex
+@software{sahu2026ragbench,
+  author  = {Sahu, Varun},
+  title   = {RAG Bench},
+  year    = {2026},
+  version = {0.2.0},
+  url     = {https://github.com/varunvs7692/rag-bench}
+}
+```
+
+Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md).

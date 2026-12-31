@@ -80,11 +80,24 @@ def _confine_ingest_path(raw_path: str, allowed_root: Path) -> Path:
         raise HTTPException(status_code=403, detail="Ingest path contains invalid null byte.")
     _check_sensitive_path(raw_path)
 
-    root = allowed_root.resolve()
-    p = Path(raw_path).expanduser()
-    target = p.resolve() if p.is_absolute() else (root / p).resolve()
+    root_real = os.path.realpath(str(allowed_root))
+    root_prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
     try:
-        rel = target.relative_to(root)
+        expanded = os.path.expanduser(raw_path)
+        joined = expanded if os.path.isabs(expanded) else os.path.join(root_real, expanded)
+        candidate_real = os.path.realpath(joined)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid ingest path: {raw_path}"
+        ) from exc
+    if candidate_real != root_real and not candidate_real.startswith(root_prefix):
+        raise HTTPException(
+            status_code=403,
+            detail="Ingest path escapes allowed root directory.",
+        )
+    target = Path(candidate_real)
+    try:
+        rel = target.relative_to(Path(root_real))
     except ValueError as exc:
         raise HTTPException(
             status_code=403,

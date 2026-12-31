@@ -12,7 +12,24 @@ from rag_bench.models import RetrievalStrategy
 
 QueryArchetype = Literal["exact_identifier", "multi_clause", "conceptual", "general"]
 
-_CLAUSE_SPLIT_RE = re.compile(r"\s+(?:and|vs\.?|versus)\s+|;\s*", re.IGNORECASE)
+_CLAUSE_SEPARATORS = frozenset({"and", "vs", "vs.", "versus"})
+
+
+def split_query_clauses(text: str) -> list[str]:
+    """Split text into clauses on ';' and conjunction/comparison tokens in O(n) time."""
+    clauses: list[str] = []
+    for segment in text.split(";"):
+        current: list[str] = []
+        for token in segment.split():
+            if token.lower() in _CLAUSE_SEPARATORS:
+                if current:
+                    clauses.append(" ".join(current))
+                    current = []
+            else:
+                current.append(token)
+        if current:
+            clauses.append(" ".join(current))
+    return clauses
 _COMPARISON_RE = re.compile(
     r"\b(?:vs\.?|versus|compare|comparison|difference\s+between|trade-?offs?)\b",
     re.IGNORECASE,
@@ -80,7 +97,7 @@ _AND_RE = re.compile(r"\band\b", re.IGNORECASE)
 def _clause_word_counts(text: str) -> list[int]:
     return [
         len(_WORD_RE.findall(part))
-        for raw in _CLAUSE_SPLIT_RE.split(text)
+        for raw in split_query_clauses(text)
         if (part := raw.strip(" ?."))
     ]
 

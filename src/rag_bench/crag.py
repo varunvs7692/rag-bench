@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import re
-
 from pydantic import BaseModel, Field
 
 from rag_bench.generator import GroundedRagPipeline
 from rag_bench.graph_rag import extract_entities
 from rag_bench.models import QueryResponse, RetrievalStrategy, RetrievedChunk
 from rag_bench.retrieval import HybridRagIndex, tokenize
-
-_SPLIT_CLAUSE_RE = re.compile(r"\s+(?:and|vs\.?|versus)\s+|;\s+", re.IGNORECASE)
+from rag_bench.router import split_query_clauses
 
 
 class CRAGTrace(BaseModel):
@@ -28,7 +25,7 @@ class CRAGTrace(BaseModel):
 
 def decompose_query(query: str) -> list[str]:
     """Split complex multi-part queries into atomic sub-queries when long enough."""
-    parts = [p.strip(" ?.") for p in _SPLIT_CLAUSE_RE.split(query.strip()) if p.strip()]
+    parts = [p.strip(" ?.") for p in split_query_clauses(query.strip()) if p.strip()]
     atomic = [p for p in parts if len(p.split()) >= 4]
     if len(atomic) >= 2:
         return atomic[:3]

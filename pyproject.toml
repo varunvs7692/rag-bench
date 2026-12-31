@@ -7,7 +7,25 @@ name = "rag-bench"
 version = "0.2.0"
 description = "Eval-driven Hybrid RAG engine with structure-aware chunking, BM25+Dense RRF, MMR reranking, semantic cache, and IR/faithfulness benchmarks."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
+authors = [{ name = "Varun Sahu", email = "varunvs7692@gmail.com" }]
+keywords = [
+    "rag",
+    "hybrid-search",
+    "bm25",
+    "reranking",
+    "colbert",
+    "semantic-cache",
+    "evaluation",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.10.0",
@@ -42,6 +60,11 @@ dev = [
 
 [project.scripts]
 ragbench = "rag_bench.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/varunvs7692/rag-bench"
+Repository = "https://github.com/varunvs7692/rag-bench"
+Issues = "https://github.com/varunvs7692/rag-bench/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

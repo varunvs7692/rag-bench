@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "RAG Bench"
+message: "If you use RAG Bench in your product, evaluation pipeline, or research, please cite it using this metadata."
+type: software
+authors:
+  - family-names: Sahu
+    given-names: Varun
+    email: varunvs7692@gmail.com
+repository-code: "https://github.com/varunvs7692/rag-bench"
+url: "https://github.com/varunvs7692/rag-bench"
+license: Apache-2.0
+version: "0.2.0"
+date-released: "2026-12-30"
+keywords:
+  - rag
+  - hybrid-search
+  - bm25
+  - reranking
+  - colbert
+  - evaluation
