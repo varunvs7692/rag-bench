@@ -173,7 +173,7 @@ python -m rag_bench.cli serve --port 8001
 
 ## Attribution, Citation & License
 
-Built and maintained by **Varun Sahu** ([@varunvs7692](https://github.com/varunvs7692)). Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE) and [`CITATION.cff`](CITATION.cff); earlier releases `<= v0.2.0` were distributed under MIT).
+Built and maintained by **Varun Sahu** ([@varunvs7692](https://github.com/varunvs7692)). Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE) and [`CITATION.cff`](CITATION.cff); earlier releases `<= v0.2.0` were distributed under MIT, and `>= v0.2.1` are licensed under Apache-2.0).
 
 If RAG Bench helps your retrieval pipeline or research, please keep attribution intact and feel free to embed this optional badge:
 
@@ -185,8 +185,8 @@ If RAG Bench helps your retrieval pipeline or research, please keep attribution 
 @software{sahu2026ragbench,
   author  = {Sahu, Varun},
   title   = {RAG Bench},
-  year    = {2026},
-  version = {0.2.0},
+  year    = {2026--2027},
+  version = {0.2.1},
   url     = {https://github.com/varunvs7692/rag-bench}
 }
 ```

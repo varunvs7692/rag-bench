@@ -9,8 +9,8 @@ authors:
 repository-code: "https://github.com/varunvs7692/rag-bench"
 url: "https://github.com/varunvs7692/rag-bench"
 license: Apache-2.0
-version: "0.2.0"
-date-released: "2026-12-30"
+version: "0.2.1"
+date-released: "2027-01-01"
 keywords:
   - rag
   - hybrid-search
