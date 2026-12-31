@@ -53,7 +53,7 @@ def _make_arm(
 def test_version_matches_pyproject() -> None:
     with (ROOT / "pyproject.toml").open("rb") as fh:
         pkg_ver = tomllib.load(fh)["project"]["version"]
-    assert pkg_ver == "0.2.0"
+    assert pkg_ver == "0.2.1"
     assert rag_bench.__version__ == pkg_ver
 
 
