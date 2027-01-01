@@ -4,6 +4,15 @@ All notable changes to **RAG Bench** are documented in this file based on tagged
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-02
+
+### Added
+- Committed deterministic non-neural BeIR baseline (`results/eval_gate_baseline.json`, 4 arms across SciFact and NFCorpus) and wired `baseline-path` + `max-drop: 0.015` into CI `dogfood-action`.
+
+### Changed
+- Upgraded CI typecheck from `mypy src` to strict `mypy src tests`.
+- Split `retrieval.py` into `embedder.py`, `neural_rerank.py`, and `retrieval.py`, and split `contrastive_finetune.py` into `contrastive_mining.py` and `contrastive_finetune.py` with full backwards-compatible re-exports.
+
 ## [0.2.1] - 2027-01-01
 
 ### Changed

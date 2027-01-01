@@ -21,7 +21,7 @@ jobs:
       - name: Lint and typecheck
         run: |
           ruff check src tests
-          mypy src
+          mypy src tests
       - name: Run fast CI tests
         run: pytest -m "not slow" -q --cov=rag_bench --cov-report=term-missing
       - name: Run 7-arm RAG benchmark
@@ -45,6 +45,8 @@ jobs:
           min-ndcg: '0.50'
           corpus-limit: '400'
           query-limit: '25'
+          baseline-path: 'results/eval_gate_baseline.json'
+          max-drop: '0.015'
       - name: Assert action outputs
         shell: bash
         env:

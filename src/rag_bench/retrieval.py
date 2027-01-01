@@ -4,78 +4,16 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from typing import Protocol
 
 import numpy as np
-from sklearn.decomposition import TruncatedSVD
-from sklearn.feature_extraction.text import TfidfVectorizer
 
 from rag_bench.colbert import ColBERTMaxSimScorer
+from rag_bench.embedder import Embedder as Embedder
+from rag_bench.embedder import LocalSemanticEmbedder as LocalSemanticEmbedder
 from rag_bench.graph_rag import KnowledgeGraphIndex
 from rag_bench.models import Chunk, RetrievalStrategy, RetrievedChunk
+from rag_bench.neural_rerank import cross_encoder_rerank, neural_colbert_rerank
 from rag_bench.text_utils import tokenize as tokenize
-
-
-class Embedder(Protocol):
-    """Protocol for dense embedding providers (local SVD or external OpenAI embeddings)."""
-
-    def fit_transform(self, texts: list[str]) -> np.ndarray:
-        """Fit corpus and return L2-normalized embedding matrix."""
-        ...
-
-    def embed_query(self, query: str) -> np.ndarray:
-        """Embed a single query into the same L2-normalized vector space."""
-        ...
-
-
-class LocalSemanticEmbedder:
-    """Fast local semantic embedder using word+subword TF-IDF projected via TruncatedSVD."""
-
-    def __init__(self, n_components: int = 96) -> None:
-        self.n_components = n_components
-        self._vectorizer = TfidfVectorizer(
-            ngram_range=(1, 2),
-            sublinear_tf=True,
-            max_features=8192,
-        )
-        self._svd: TruncatedSVD | None = None
-
-    def fit_transform(self, texts: list[str]) -> np.ndarray:
-        """Build L2-normalized dense chunk vectors."""
-        corpus = [t if t.strip() else "empty" for t in texts]
-        tfidf = self._vectorizer.fit_transform(corpus)
-        n_docs, n_feat = tfidf.shape
-        if n_docs >= 4 and n_feat >= 8:
-            k = min(self.n_components, n_docs - 1, n_feat - 1)
-            self._svd = TruncatedSVD(n_components=k, random_state=42)
-            mat = self._svd.fit_transform(tfidf)
-        else:
-            self._svd = None
-            mat = tfidf.toarray()
-        norms = np.linalg.norm(mat, axis=1, keepdims=True)
-        norms = np.where(norms == 0.0, 1.0, norms)
-        return np.asarray(mat / norms, dtype=np.float64)
-
-    def embed_query(self, query: str) -> np.ndarray:
-        """Project a query into the normalized semantic embedding space."""
-        q_tfidf = self._vectorizer.transform([query or "empty"])
-        vec = self._svd.transform(q_tfidf) if self._svd is not None else q_tfidf.toarray()
-        vec = np.asarray(vec, dtype=np.float64).reshape(-1)
-        norm = float(np.linalg.norm(vec))
-        return vec / norm if norm > 0.0 else vec
-
-    def transform_incremental(self, texts: list[str]) -> np.ndarray:
-        """Encode new chunks using the already-fitted TF-IDF + SVD projection."""
-        if not texts:
-            return np.zeros((0, 1), dtype=np.float64)
-        if not hasattr(self._vectorizer, "vocabulary_"):
-            return self.fit_transform(texts)
-        corpus = [t if t.strip() else "empty" for t in texts]
-        tfidf = self._vectorizer.transform(corpus)
-        mat = self._svd.transform(tfidf) if self._svd is not None else tfidf.toarray()
-        norms = np.linalg.norm(mat, axis=1, keepdims=True)
-        norms = np.where(norms == 0.0, 1.0, norms)
-        return np.asarray(mat / norms, dtype=np.float64)
 
 
 class HybridRagIndex:
@@ -256,49 +194,16 @@ class HybridRagIndex:
         dense: list[float],
         top_k: int,
     ) -> list[RetrievedChunk]:
-        from rag_bench.neural_models import HuggingFaceCrossEncoder
-
-        if self._cross_encoder is None:
-            self._cross_encoder = HuggingFaceCrossEncoder()
-        reranker = self._cross_encoder
-        assert isinstance(reranker, HuggingFaceCrossEncoder)
-
-        n = len(self.chunks)
-        bm25_order = sorted(range(n), key=lambda i: (-bm25[i], self.chunks[i].chunk_id))
-        dense_order = sorted(range(n), key=lambda i: (-dense[i], self.chunks[i].chunk_id))
-        bm25_r = {idx: r + 1 for r, idx in enumerate(bm25_order)}
-        dense_r = {idx: r + 1 for r, idx in enumerate(dense_order)}
-        rrf = {i: (1.0 / (60.0 + bm25_r[i])) + (1.0 / (60.0 + dense_r[i])) for i in range(n)}
-        top_pool = sorted(range(n), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
-            : max(top_k * 4, 40)
-        ]
-        cands = [
-            RetrievedChunk(
-                chunk=self.chunks[i],
-                score=round(rrf[i], 5),
-                bm25_score=round(bm25[i], 4),
-                dense_score=round(dense[i], 4),
-            )
-            for i in top_pool
-        ]
-        raw_logits = reranker.score_pairs([(query, c.chunk.text) for c in cands])
-        max_bm25 = max([c.bm25_score for c in cands] + [1e-6])
-        fused: list[RetrievedChunk] = []
-        for cand, logit in zip(cands, raw_logits, strict=True):
-            ce_prob = float(1.0 / (1.0 + np.exp(-logit)))
-            lex_norm = cand.bm25_score / max_bm25
-            dense_norm = max(0.0, cand.dense_score)
-            hybrid_sc = round(0.45 * ce_prob + 0.35 * lex_norm + 0.20 * dense_norm, 5)
-            fused.append(
-                cand.model_copy(
-                    update={
-                        "score": hybrid_sc,
-                        "rerank_score": round(logit, 4),
-                    }
-                )
-            )
-        fused.sort(key=lambda x: -x.score)
-        return fused[:top_k]
+        results, reranker = cross_encoder_rerank(
+            query=query,
+            chunks=self.chunks,
+            bm25=bm25,
+            dense=dense,
+            top_k=top_k,
+            cached_reranker=self._cross_encoder,
+        )
+        self._cross_encoder = reranker
+        return results
 
     def _rank_indices(self, scores: list[float]) -> list[int]:
         return sorted(range(len(self.chunks)), key=lambda i: (-scores[i], self.chunks[i].chunk_id))
@@ -337,43 +242,18 @@ class HybridRagIndex:
         dense: list[float],
         top_k: int,
     ) -> list[RetrievedChunk]:
-        from rag_bench.neural_models import HuggingFaceBiEncoder, NeuralColBERTEncoder
-
-        if self._neural_colbert is None:
-            shared_bi = (
-                self.embedder if isinstance(self.embedder, HuggingFaceBiEncoder) else None
-            )
-            self._neural_colbert = NeuralColBERTEncoder(bi_encoder=shared_bi)
-        nc_enc = self._neural_colbert
-        assert isinstance(nc_enc, NeuralColBERTEncoder)
-
-        rrf = self._compute_rrf_scores(bm25, dense)
-        pool = sorted(range(len(self.chunks)), key=lambda i: (-rrf[i], self.chunks[i].chunk_id))[
-            : max(top_k * 4, 40)
-        ]
-        maxsim_map = nc_enc.score_candidates(query, pool, [ch.text for ch in self.chunks])
-        max_ms = max(list(maxsim_map.values()) + [1e-6])
-        max_bm25 = max([bm25[i] for i in pool] + [1e-6])
-        scored_nc = sorted(
-            pool,
-            key=lambda i: (
-                -(
-                    0.55 * (maxsim_map[i] / max_ms)
-                    + 0.25 * (bm25[i] / max_bm25)
-                    + 0.20 * max(0.0, dense[i])
-                )
-            ),
+        results, encoder = neural_colbert_rerank(
+            query=query,
+            chunks=self.chunks,
+            embedder=self.embedder,
+            bm25=bm25,
+            dense=dense,
+            rrf_scores=self._compute_rrf_scores(bm25, dense),
+            top_k=top_k,
+            cached_encoder=self._neural_colbert,
         )
-        return [
-            RetrievedChunk(
-                chunk=self.chunks[i],
-                score=round(maxsim_map[i], 4),
-                bm25_score=round(bm25[i], 4),
-                dense_score=round(dense[i], 4),
-                rerank_score=round(maxsim_map[i], 4),
-            )
-            for i in scored_nc[:top_k]
-        ]
+        self._neural_colbert = encoder
+        return results
 
     def _retrieve_rrf_or_rerank(
         self,
