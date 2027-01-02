@@ -358,6 +358,88 @@ def test_cli_eval_gate_baseline_output_and_errors(
     assert "--baseline" not in res_nan_arm.output
 
 
+def test_committed_golden_baseline_fixture_and_cli_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    baseline_path = ROOT / "results" / "eval_gate_baseline.json"
+    assert baseline_path.is_file()
+    payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+    parsed = parse_baseline_arms(payload)
+
+    expected_keys = {
+        ("scifact", "Contextual BM25"),
+        ("scifact", "Contextual Hybrid RRF"),
+        ("nfcorpus", "Contextual BM25"),
+        ("nfcorpus", "Contextual Hybrid RRF"),
+    }
+    assert set(parsed.keys()) == expected_keys
+    for metrics in parsed.values():
+        assert math.isfinite(metrics.ndcg_at_10) and metrics.ndcg_at_10 >= 0.0
+        assert math.isfinite(metrics.mrr_at_10) and metrics.mrr_at_10 >= 0.0
+
+    matching_arms = [
+        _make_arm(ds, arm, m.ndcg_at_10, mrr=m.mrr_at_10) for (ds, arm), m in parsed.items()
+    ]
+    diff_ok = compare_eval_baseline(matching_arms, payload, max_drop=0.015, strict_missing=True)
+    assert diff_ok.passed is True
+    assert diff_ok.compared_arms == 4
+    assert diff_ok.regressed_arms == []
+
+    monkeypatch.setattr(
+        "rag_bench.beir_multi.run_multi_beir_benchmark",
+        lambda **_kw: matching_arms,
+    )
+    cli_ok = runner.invoke(
+        cli_app,
+        [
+            "eval-gate",
+            "--min-ndcg",
+            "0.40",
+            "--baseline",
+            str(baseline_path),
+            "--max-drop",
+            "0.015",
+        ],
+    )
+    assert cli_ok.exit_code == 0
+    ok_json = json.loads(cli_ok.stdout)
+    assert ok_json["passed"] is True
+    assert ok_json["baseline_diff"]["compared_arms"] == 4
+    assert ok_json["baseline_diff"]["regressed_arms"] == []
+
+    # Drop one arm's nDCG@10 by > max_drop (0.02 > 0.015) and verify exit code 1.
+    regressed_arms = [
+        _make_arm(
+            ds,
+            arm,
+            round(m.ndcg_at_10 - (0.02 if (ds, arm) == ("scifact", "Contextual BM25") else 0.0), 4),
+            mrr=m.mrr_at_10,
+        )
+        for (ds, arm), m in parsed.items()
+    ]
+    monkeypatch.setattr(
+        "rag_bench.beir_multi.run_multi_beir_benchmark",
+        lambda **_kw: regressed_arms,
+    )
+    cli_fail = runner.invoke(
+        cli_app,
+        [
+            "eval-gate",
+            "--min-ndcg",
+            "0.40",
+            "--baseline",
+            str(baseline_path),
+            "--max-drop",
+            "0.015",
+        ],
+    )
+    assert cli_fail.exit_code == 1
+    fail_json = json.loads(cli_fail.stdout)
+    assert fail_json["passed"] is False
+    assert fail_json["baseline_diff"]["regressed_arms"] == ["scifact:Contextual BM25"]
+    assert fail_json["violations"]
+
+
 def test_action_yml_baseline_inputs_and_summary(tmp_path: Path) -> None:
     text = (ROOT / "action.yml").read_text(encoding="utf-8")
     for token in (

@@ -4,6 +4,14 @@ All notable changes to **RAG Bench** are documented in this file based on tagged
 
 ## [Unreleased]
 
+### Added
+- Committed unit and CLI regression tests against the golden baseline fixture `results/eval_gate_baseline.json` in `tests/test_eval_diff_and_router.py`.
+- Added `.github/ISSUE_TEMPLATE/good_first_issue.yml`, `.github/CODEOWNERS`, and a curated Good First Issues list in `CONTRIBUTING.md`.
+
+### Changed
+- Modularized oversized modules (`api.py` -> `api_schemas.py`, `judge.py` -> `judge_calibration.py`, `retrieval.py` -> `lexical_rerank.py`) to `<= 350` lines per file while preserving 100% backward-compatible re-exports and monkeypatch seams.
+- Replaced Windows-incompatible `--cache-dir=NUL` mypy examples in `CONTRIBUTING.md` and `.github/pull_request_template.md` with cross-platform cache-free commands.
+
 ## [0.2.2] - 2027-01-02
 
 ### Added

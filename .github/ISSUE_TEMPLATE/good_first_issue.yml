@@ -1,0 +1,23 @@
+name: Good First Issue
+description: Starter task scoped for first-time contributors
+title: "[Good First Issue]: "
+labels: ["good first issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Welcome! Use this template to claim or propose a small, self-contained improvement in RAG Bench.
+  - type: textarea
+    id: scope
+    attributes:
+      label: Task description and affected modules
+      description: Link the relevant module (`src/rag_bench/...`) and outline the expected change.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and tests
+      description: Describe the unit/CLI tests and verification checks expected before merge.
+    validations:
+      required: true
