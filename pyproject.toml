@@ -75,6 +75,7 @@ rag_bench = ["static/*.html"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src"]
 markers = ["slow: tests requiring HuggingFace downloads or external network datasets"]
 
